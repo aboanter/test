@@ -189,7 +189,8 @@ ${hasAudio ? "- تسجيل صوتي باللهجة السعودية مرفق. ا
 - date بصيغة YYYY-MM-DD: من المستند إن وُجد، وإلا من الكلام (مثل "أمس") محسوبًا من تاريخ اليوم. حوّل الهجري إلى ميلادي.
 - reference: رقم المرجع/العملية حرفيًا من المستند أو الكلام. لا تخمّن؛ إن لم يظهر فـ null.
 - sender: اسم المحوِّل (من حوّل المبلغ). beneficiary: اسم المستفيد (من استلم المبلغ أو الحساب المحوَّل إليه). party: الطرف الآخر غيري.
-- direction: out إن حوّلت/دفعت أنا، in إن استلمت أنا أو وصل لحسابي.
+- direction: in إذا قال "تم استلام" أو "استلمت" أو "فلان حوّل لي/لنا" أو "حوّل إلى حسابي" أو "من قبل/من طرف فلان" (المبلغ دخل لي). out فقط إذا أنا حوّلت أو دفعت لغيري.
+- في حالة الوارد: sender هو الشخص أو المؤسسة اللي حوّل (مثال: "من قبل المحاسب أحمد" → sender = "المحاسب أحمد"، ويمكن إضافة جهته مثل "محاسب رؤية الهاتف")، و beneficiary = "حسابي" أو الحساب المذكور.
 - cost_center: مركز التكلفة، واحد من: ${COST_CENTERS.join("، ")}، إن ذُكر (لا تعتبر "بنك الرياض" مركز تكلفة)، وإلا null.
 - bank: اسم البنك إن ظهر.
 - المستند مقدَّم على الكلام. إن اختلف المبلغ أو التاريخ أو الاسم بينهما، أو كان المستند ليس إشعار تحويل، أو لم يظهر مبلغ، فاكتب ذلك باختصار بالعربية في mismatch، وإلا null.
@@ -323,7 +324,7 @@ $("goBtn").onclick = async () => {
       if (attach) docText = await readDocLocally(attach);
       lastDocText = docText;
       r = QExtract.extract(text, docText);
-      if (r.direction === "in") { r.sender = r.party; r.beneficiary = null; } else { r.beneficiary = r.party; r.sender = null; }
+      if (r.sender === undefined && r.beneficiary === undefined) { if (r.direction === "in") r.sender = r.party; else r.beneficiary = r.party; }
       r.cost_center = costCenterIn(text);
     }
     draft = { ...r, raw: text, engine };

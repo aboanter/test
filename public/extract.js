@@ -228,7 +228,7 @@
   ];
   const CURRENCIES = [["SAR", /ريال|رس\b|ر\.س|sar\b|ريالات/], ["USD", /دولار|usd|\$/], ["EUR", /يورو|eur|€/], ["AED", /درهم|aed/], ["YER", /ريال يمني|yer/]];
   const OUT_RE = /(حولت|حوّلت|دفعت|سددت|ارسلت|رسلت|عطيت|اعطيت|صرفت|شريت|اشتريت|حولنا|دفعنا|سددنا|سداد|تحويل الي|تحويل صادر|حواله صادره|outgoing|debit|transfer to|sent)/;
-  const IN_RE = /(استلمت|وصلني|وصلتني|جاني|جتني|حول لي|حولي لي|حولو لي|حولوا لي|دفع لي|دفعو لي|استلمنا|وصلنا|تحويل وارد|حواله وارده|ايداع|incoming|credit|received|deposit)/;
+  const IN_RE = /(استلام|تم استلام|استلمنا|من قبل|من طرف|حول لنا|حولو لنا|حولوا لنا|دفع لنا|سدد لنا|الي حسابي|لحسابي|في حسابي|الي حسابنا|لحسابنا|نزل في حسابي|نزل لي|استلمت|وصلني|وصلتني|جاني|جتني|حول لي|حولي لي|حولو لي|حولوا لي|دفع لي|دفعو لي|استلمنا|وصلنا|تحويل وارد|حواله وارده|ايداع|incoming|credit|received|deposit)/;
   const FILLERS = /(^|\s)(يعني|اه+|ام+|امم+|ااا+|اوكي|طيب|uh+|um+|hmm+|eh+)(?=\s|$|[.,،])/gi;
 
   /* ---------- helpers ---------- */
@@ -306,14 +306,28 @@
   }
 
   /* ---------- party ---------- */
-  const PARTY_STOP = /^(مبلغ|بمبلغ|ريال|ريالات|رس|بخصوص|عن|مقابل|عشان|علشان|لاجل|حق|ايجار|اجار|فاتوره|راتب|رواتب|رسوم|قسط|دفعه|سلفه|مصاريف|قيمه|اليوم|امس|امبارح|البارح|المرجع|والمرجع|مرجع|رقم|في|على|علي|عبر|من|بتاريخ|تاريخ|شهر|يوم|وذلك|و|اللي|الي|كاش|نقدا|تحويل|حواله|بنك|مصرف|حساب|sar)$/;
+  const PARTY_STOP = /^(مبلغ|بمبلغ|ريال|ريالات|رس|بخصوص|عن|مقابل|عشان|علشان|لاجل|حق|ايجار|اجار|فاتوره|راتب|رواتب|رسوم|قسط|دفعه|سلفه|مصاريف|قيمه|اليوم|امس|امبارح|البارح|المرجع|والمرجع|مرجع|رقم|في|على|علي|عبر|من|بتاريخ|تاريخ|شهر|يوم|وذلك|و|اللي|الي|كاش|نقدا|تحويل|حواله|بنك|مصرف|حساب|sar|حول|حولت|حوّل|دفع|ارسل|سدد|قام|بتحويل|بتحويلها|بتحويله|وهو|وهي|عباره|الذي|التي|تم)$/;
   function partyFromVoice(t, dir) {
     // work on a token list of the normalised text
     const toks = []; const re = /\S+/g; let m;
     while ((m = re.exec(t))) toks.push({ s: m[0].replace(/[.,،؟!]+$/, ""), raw: m[0], i: m.index });
     let startTok = -1, cutPrefix = 0;
     if (dir === "in") {
-      for (let k = 0; k < toks.length; k++) if (/^(من|عند)$/.test(toks[k].s) && k + 1 < toks.length) { startTok = k + 1; break; }
+      for (let k = 0; k < toks.length; k++) if (/^(من|عند)$/.test(toks[k].s) && k + 1 < toks.length) {
+        if (/^(حسابي|حسابنا|بنك|مصرف)$/.test(toks[k + 1].s)) continue;
+        startTok = k + 1; if (/^(قبل|طرف)$/.test(toks[startTok].s) && startTok + 1 < toks.length) startTok++;
+        break;
+      }
+      if (startTok < 0) {   // "محمد العتيبي حول لي ..." → name before the verb
+        for (let k = 1; k < toks.length; k++) {
+          if (/^(حول|حوّل|دفع|ارسل|سدد|عطاني|حولي|حولو|حولوا|دفعو)$/.test(toks[k].s) && (/^(لي|لنا)$/.test(toks[k + 1]?.s || "") || /^(لي|لنا)/.test(toks[k].s))) {
+            let a = k - 1; const stopB = /^(اليوم|امس|امبارح|و|تم|قد|لقد|يعني|طيب|اه|\d.*)$/;
+            if (stopB.test(toks[a].s)) break;
+            while (a - 1 >= 0 && k - a < 4 && !stopB.test(toks[a - 1].s) && !PARTY_STOP.test(toks[a - 1].s)) a--;
+            return { start: toks[a].i, end: toks[k - 1].i + toks[k - 1].s.length, addA: false };
+          }
+        }
+      }
     } else {
       for (let k = 0; k < toks.length; k++) {
         const w = toks[k].s;
@@ -324,7 +338,7 @@
     }
     if (startTok < 0) return null;
     const parts = [];
-    for (let k = startTok; k < toks.length && parts.length < 4; k++) {
+    for (let k = startTok; k < toks.length && parts.length < (dir === "in" ? 6 : 4); k++) {
       let w = toks[k].s; let ofs = 0;
       if (k === startTok && cutPrefix) { w = w.slice(1); ofs = 1; if (w.startsWith("ل")) { w = "ا" + w; } }
       if (!w) break;
@@ -368,7 +382,9 @@
 
     // direction
     const inV = IN_RE.test(v), outV = OUT_RE.test(v);
-    if (inV && !outV) r.direction = "in";
+    const strongIn = /(تم استلام|استلام|استلمت|استلمنا|الي حسابي|لحسابي|الي حسابنا|لحسابنا|حول لي|حول لنا|من قبل|من طرف|وصلني|وصلنا)/.test(v);
+    const strongOut = /(^|\s)(حولت|دفعت|سددت|ارسلت|عطيت|اعطيت|حولنا|دفعنا|سددنا)(\s|$)/.test(v) && !/(حولت|دفعت)\s+(لي|لنا)/.test(v);
+    if ((inV && !outV) || (strongIn && !strongOut)) r.direction = "in";
     else if (!v && hasDoc && IN_RE.test(d) && !OUT_RE.test(d)) r.direction = "in";
 
     // voice
@@ -376,14 +392,16 @@
     const vDates = v ? findDates(v, now) : [];
     const vDate = vDates.sort((a, b) => b.strength - a.strength)[0]?.date || null;
     const vRef = v ? refFromVoice(v) : null;
-    let vParty = null;
+    const origSlice = p => {
+      if (!p) return null;
+      const { map } = normMap(voiceRaw); const o = String(voiceRaw);
+      let end = (map[p.end - 1] ?? o.length - 1) + 1; while (end < o.length && /[\u064B-\u0652\u0670\u0640]/.test(o[end])) end++;
+      return (p.addA ? "ا" : "") + o.slice(map[p.start], end);
+    };
+    let vParty = null, vSender = null, vBenef = null;
     if (v) {
-      const p = partyFromVoice(v, r.direction);
-      if (p) {
-        const { map } = normMap(voiceRaw); const o = String(voiceRaw);
-        let end = (map[p.end - 1] ?? o.length - 1) + 1; while (end < o.length && /[\u064B-\u0652\u0670\u0640]/.test(o[end])) end++;
-        vParty = (p.addA ? "ا" : "") + o.slice(map[p.start], end);
-      }
+      if (r.direction === "in") { vSender = origSlice(partyFromVoice(v, "in")); vBenef = origSlice(partyFromVoice(v, "out")); vParty = vSender; }
+      else { vBenef = origSlice(partyFromVoice(v, "out")); vParty = vBenef; }
     }
 
     // document
@@ -411,6 +429,8 @@
     r.date = iso(date);
     r.reference = dRef || vRef;
     r.party = cleanName(dParty || vParty);
+    r.sender = r.direction === "in" ? cleanName(dParty || vSender) : null;
+    r.beneficiary = r.direction === "in" ? cleanName(vBenef) : cleanName(dParty || vBenef);
     r.currency = currencyIn(hasDoc ? d : v) || currencyIn(v) || "SAR";
     r.bank = bankIn(d) || bankIn(v);
     r.source = { amount: dAmount != null ? "doc" : vAmount != null ? "voice" : null, date: dDate ? "doc" : vDate ? "voice" : "today" };
