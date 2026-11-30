@@ -1,0 +1,553 @@
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} }
+};
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"];
+const cfg = () => ({ key: ls.get("gemKey", "").trim(), model: ls.get("gemModel", GEMINI_MODELS[0]) });
+
+/* ---------------- theme ---------------- */
+const th = ls.get("theme"); if (th) document.documentElement.dataset.theme = th;
+function applyThemeColor() {
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", bg || "#0f6b52");
+}
+applyThemeColor();
+$("themeBtn").onclick = () => {
+  const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const nx = cur === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = nx; ls.set("theme", nx); applyThemeColor();
+};
+
+/* ---------------- helpers ---------------- */
+const fmt = n => (Number(n) || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const todayISO = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+function toast(msg, ms) { const t = el("div", "toast", msg); document.body.append(t); setTimeout(() => t.remove(), ms || 2400); }
+function setStatus(msg, err) { const s = $("status"); s.hidden = !msg; s.textContent = msg || ""; s.classList.toggle("err", !!err); }
+function progress(p) { $("bar").hidden = p == null; $("barFill").style.width = Math.round((p || 0) * 100) + "%"; }
+const toAscii = s => QExtract.digits(String(s ?? ""));
+const blobToB64 = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.onerror = rej; r.readAsDataURL(b); });
+const b64ToBlob = (b64, type) => { const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
+
+/* ---------------- IndexedDB ---------------- */
+const DB = (() => {
+  let p;
+  const open = () => p || (p = new Promise((res, rej) => {
+    const r = indexedDB.open("qimam-transfers", 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore("records", { keyPath: "id" }); r.result.createObjectStore("files"); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => { const db = await open(); return new Promise((res, rej) => { const t = db.transaction(store, mode); const s = t.objectStore(store); const out = fn(s); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = () => rej(t.error); }); };
+  return {
+    all: () => tx("records", "readonly", s => s.getAll()),
+    put: r => tx("records", "readwrite", s => s.put(r)),
+    del: id => tx("records", "readwrite", s => s.delete(id)),
+    putFile: (id, b) => tx("files", "readwrite", s => s.put(b, id)),
+    getFile: id => tx("files", "readonly", s => s.get(id)),
+    delFile: id => tx("files", "readwrite", s => s.delete(id))
+  };
+})();
+if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+
+/* ---------------- state ---------------- */
+let records = [], attach = null, draft = null, lastDocText = "";
+
+/* draft text */
+$("voiceText").value = ls.get("draftText", "");
+let dt; $("voiceText").addEventListener("input", () => { clearTimeout(dt); dt = setTimeout(() => ls.set("draftText", $("voiceText").value), 400); });
+
+/* ---------------- attachments ---------------- */
+const canvasToBlob = (c, type, q) => new Promise(r => c.toBlob(r, type || "image/jpeg", q || 0.9));
+async function loadImage(blob) {
+  const url = URL.createObjectURL(blob);
+  try { return await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; }); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+async function normalizeImage(file, maxSide) {
+  const img = await loadImage(file);
+  const scale = Math.min(1, (maxSide || 2400) / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+  return canvasToBlob(c, "image/jpeg", 0.9);
+}
+function pdfLib() { const l = window.pdfjsLib; if (l && !l.GlobalWorkerOptions.workerSrc) l.GlobalWorkerOptions.workerSrc = "vendor/pdfjs/pdf.worker.min.js"; return l; }
+async function pdfOpen(blob) { return pdfLib().getDocument({ data: await blob.arrayBuffer(), isEvalSupported: false }).promise; }
+async function pdfRender(pdf, n, width) {
+  const page = await pdf.getPage(n); const v1 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: Math.min(3, (width || 1800) / v1.width) });
+  const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: x, viewport: vp }).promise; return c;
+}
+async function pdfText(pdf) {
+  const out = [];
+  for (let n = 1; n <= Math.min(pdf.numPages, 3); n++) {
+    const page = await pdf.getPage(n); const tc = await page.getTextContent();
+    const rows = [];
+    for (const it of tc.items) {
+      if (!it.str || !it.str.trim()) continue;
+      const y = Math.round(it.transform[5]), xpos = it.transform[4];
+      let row = rows.find(r => Math.abs(r.y - y) < 4); if (!row) rows.push(row = { y, items: [] });
+      row.items.push({ x: xpos, s: it.str });
+    }
+    rows.sort((a, b) => b.y - a.y);
+    for (const r of rows) out.push(r.items.sort((a, b) => b.x - a.x).map(i => i.s).join("  "));
+  }
+  return out.join("\n");
+}
+$("fileIn").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+  setStatus("تجهيز المرفق…");
+  try {
+    let stored, thumb;
+    if (isPdf) { stored = f; const pdf = await pdfOpen(f); thumb = await canvasToBlob(await pdfRender(pdf, 1, 400), "image/jpeg", 0.8); }
+    else { stored = await normalizeImage(f, 2400); thumb = stored; }
+    clearAttach();
+    attach = { blob: stored, kind: isPdf ? "pdf" : "image", name: f.name, thumbUrl: URL.createObjectURL(thumb) };
+    $("att").hidden = false; $("attName").textContent = f.name; $("attImg").src = attach.thumbUrl;
+    setStatus("");
+  } catch (err) { console.error(err); setStatus("تعذّر قراءة الملف. جرّب لقطة شاشة بدل الملف.", true); }
+};
+function clearAttach() { if (attach?.thumbUrl) URL.revokeObjectURL(attach.thumbUrl); attach = null; $("att").hidden = true; }
+$("attClear").onclick = clearAttach;
+$("clearBtn").onclick = () => { $("voiceText").value = ""; ls.del("draftText"); clearAttach(); setStatus(""); };
+
+/* ---------------- OCR (on-device, free) ---------------- */
+let ocrWorker = null;
+async function getOcr() {
+  if (ocrWorker) return ocrWorker;
+  ocrWorker = await Tesseract.createWorker("ara+eng", 1, {
+    workerPath: new URL("vendor/tesseract/worker.min.js", location.href).href,
+    corePath: new URL("vendor/tesseract/core/", location.href).href,
+    langPath: new URL("vendor/tessdata/", location.href).href,
+    gzip: true,
+    logger: m => { if (m.status === "recognizing text") progress(0.3 + m.progress * 0.7); else if (m.progress != null) progress(m.progress * 0.3); }
+  });
+  return ocrWorker;
+}
+async function ocr(blobOrCanvas) {
+  setStatus("قراءة المستند…"); progress(0.02);
+  const w = await getOcr();
+  let src = blobOrCanvas;
+  if (src instanceof Blob) {   // upscale small screenshots for better Arabic OCR
+    const img = await loadImage(src);
+    const scale = img.naturalWidth < 1400 ? 1400 / img.naturalWidth : 1;
+    const c = document.createElement("canvas"); c.width = img.naturalWidth * scale; c.height = img.naturalHeight * scale;
+    const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    src = c;
+  }
+  const { data } = await w.recognize(src);
+  return data.text || "";
+}
+async function readDocLocally(a) {
+  if (a.kind === "pdf") {
+    const pdf = await pdfOpen(a.blob);
+    const t = await pdfText(pdf);
+    if (t.replace(/\s/g, "").length > 40) return t;
+    return ocr(await pdfRender(pdf, 1, 2000));
+  }
+  return ocr(a.blob);
+}
+
+/* ---------------- Gemini (free tier, user's own key) ---------------- */
+const SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    transcript: { type: "STRING" }, note: { type: "STRING" }, amount: { type: "NUMBER", nullable: true },
+    currency: { type: "STRING" }, date: { type: "STRING", nullable: true }, reference: { type: "STRING", nullable: true },
+    party: { type: "STRING", nullable: true }, direction: { type: "STRING", enum: ["out", "in"] },
+    bank: { type: "STRING", nullable: true }, mismatch: { type: "STRING", nullable: true }
+  },
+  required: ["note", "direction", "currency"]
+};
+function gemPrompt(text, hasAudio, hasDoc) {
+  return `أنت مساعد محاسبي يسجّل التحويلات البنكية لشركة سعودية. تاريخ اليوم ${todayISO()} (توقيت الرياض).
+المدخلات:
+${hasAudio ? "- تسجيل صوتي باللهجة السعودية مرفق. اكتب نصه بدقة في transcript." : ""}
+- ملاحظة مكتوبة: """${text || "(لا يوجد)"}"""
+- ${hasDoc ? "مستند بنكي مرفق (صورة أو PDF)." : "لا يوجد مستند."}
+
+أعد JSON حسب المخطط:
+- transcript: نص التسجيل الصوتي حرفيًا بعربية صحيحة (فارغ إن لم يوجد صوت).
+- note: صياغة عربية واضحة ونظيفة لما قاله أو كتبه (جملة أو جملتين)، صحّح الأخطاء واحذف الحشو، ولا تضف معلومة غير موجودة. إن لم يوجد كلام فاكتب وصفًا قصيرًا من المستند.
+- amount رقم فقط. currency رمز العملة (SAR افتراضيًا).
+- date بصيغة YYYY-MM-DD: من المستند إن وُجد، وإلا من الكلام (مثل "أمس") محسوبًا من تاريخ اليوم. حوّل الهجري إلى ميلادي.
+- reference: رقم المرجع/العملية حرفيًا من المستند أو الكلام. لا تخمّن؛ إن لم يظهر فـ null.
+- party: المستفيد للصادر أو المرسل للوارد. direction: out إن حوّل/دفع، in إن استلم.
+- bank: اسم البنك إن ظهر.
+- المستند مقدَّم على الكلام. إن اختلف المبلغ أو التاريخ أو الاسم بينهما، أو كان المستند ليس إشعار تحويل، أو لم يظهر مبلغ، فاكتب ذلك باختصار بالعربية في mismatch، وإلا null.
+- الأرقام بالإنجليزية.`;
+}
+async function gemCall(parts, signal) {
+  const { key, model } = cfg();
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0.1, responseMimeType: "application/json", responseSchema: SCHEMA } })
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(j?.error?.message || ("HTTP " + res.status)); e.status = res.status; throw e; }
+  const txt = j?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
+  return JSON.parse(txt);
+}
+async function gemExtract(text, audioWav, a) {
+  const parts = [{ text: gemPrompt(text, !!audioWav, !!a) }];
+  if (audioWav) parts.push({ inline_data: { mime_type: "audio/wav", data: await blobToB64(audioWav) } });
+  if (a) parts.push({ inline_data: { mime_type: a.kind === "pdf" ? "application/pdf" : "image/jpeg", data: await blobToB64(a.blob) } });
+  return gemCall(parts);
+}
+function gemErrorText(e) {
+  if (e.status === 400 && /key/i.test(e.message)) return "مفتاح Gemini غير صحيح.";
+  if (e.status === 403) return "مفتاح Gemini مرفوض أو غير مفعّل.";
+  if (e.status === 429) return "وصلت حد Gemini المجاني مؤقتًا.";
+  if (e.status === 404) return "نموذج Gemini غير متاح، غيّره من الإعدادات.";
+  if (!navigator.onLine) return "لا يوجد إنترنت.";
+  return "تعذّر الاتصال بـ Gemini.";
+}
+
+/* ---------------- voice ---------------- */
+// Mode A (Gemini key set): record audio → WAV 16 kHz → Gemini transcribes with context.
+// Mode B (no key): Safari / Chrome built-in speech recognition (ar-SA). Keyboard mic always works too.
+let rec = null, recChunks = [], recStream = null, pendingAudio = null, listening = false, sr = null;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function refreshMic() { $("micBtn").hidden = !(cfg().key && navigator.mediaDevices?.getUserMedia && window.MediaRecorder) && !SR; }
+refreshMic();
+function micUI(on, label) { listening = on; $("micBtn").classList.toggle("on", on); const p = $("partial"); p.hidden = !label; p.textContent = label || ""; }
+async function toWav16k(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC(); const buf = await ac.decodeAudioData(await blob.arrayBuffer()); ac.close?.();
+  const rate = 16000, ratio = buf.sampleRate / rate, len = Math.floor(buf.length / ratio);
+  const ch0 = buf.getChannelData(0), ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+  const out = new DataView(new ArrayBuffer(44 + len * 2));
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); out.setUint32(4, 36 + len * 2, true); w(8, "WAVE"); w(12, "fmt "); out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true);
+  out.setUint16(32, 2, true); out.setUint16(34, 16, true); w(36, "data"); out.setUint32(40, len * 2, true);
+  for (let i = 0; i < len; i++) {
+    const k = Math.floor(i * ratio); let v = ch1 ? (ch0[k] + ch1[k]) / 2 : ch0[k]; v = Math.max(-1, Math.min(1, v));
+    out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return new Blob([out], { type: "audio/wav" });
+}
+async function startRecording() {
+  try { recStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { toast("لم يُسمح بالمايك. فعّله من الإعدادات أو استخدم مايك الكيبورد.", 3500); return; }
+  recChunks = [];
+  const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", ""].find(t => !t || MediaRecorder.isTypeSupported(t));
+  rec = new MediaRecorder(recStream, type ? { mimeType: type } : undefined);
+  rec.ondataavailable = e => e.data.size && recChunks.push(e.data);
+  rec.onstop = async () => {
+    recStream.getTracks().forEach(t => t.stop());
+    micUI(false, "");
+    const blob = new Blob(recChunks, { type: rec.mimeType || "audio/mp4" });
+    if (blob.size < 2000) return;
+    $("micBtn").disabled = true; setStatus("Gemini يكتب كلامك…");
+    try {
+      const wav = await toWav16k(blob);
+      const parts = [{ text: "اكتب نص هذا التسجيل الصوتي باللهجة السعودية بعربية صحيحة ونظيفة، وصحّح الكلمات حسب السياق (تحويلات بنكية، مبالغ، أسماء). اكتب الأرقام والمبالغ بالأرقام الإنجليزية. أعد JSON فيه transcript و note (نفس النص بعد التنظيف) و direction و currency." },
+        { inline_data: { mime_type: "audio/wav", data: await blobToB64(wav) } }];
+      const r = await gemCall(parts);
+      const t = (r.note || r.transcript || "").trim();
+      const ta = $("voiceText"); ta.value = (ta.value.trim() ? ta.value.trim() + " " : "") + t; ta.dispatchEvent(new Event("input"));
+      setStatus("");
+    } catch (e) { console.error(e); setStatus(gemErrorText(e) + " استخدم مايك الكيبورد.", true); }
+    finally { $("micBtn").disabled = false; }
+  };
+  rec.start(); micUI(true, "● جارٍ التسجيل… اضغط المايك للإيقاف");
+}
+function startSR() {
+  sr = new SR(); sr.lang = "ar-SA"; sr.interimResults = true; sr.continuous = true;
+  const base = $("voiceText").value.trim(); let finalTxt = "";
+  sr.onresult = e => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) finalTxt += r[0].transcript + " "; else interim += r[0].transcript; }
+    $("voiceText").value = (base ? base + " " : "") + finalTxt.trim();
+    micUI(true, interim);
+    $("voiceText").dispatchEvent(new Event("input"));
+  };
+  sr.onerror = e => { if (/not-allowed|service-not-allowed/.test(e.error)) { $("micBtn").hidden = true; toast("التعرف الصوتي غير متاح هنا. استخدم مايك الكيبورد.", 3500); } };
+  sr.onend = () => micUI(false, "");
+  try { sr.start(); micUI(true, ""); } catch { micUI(false, ""); }
+}
+$("micBtn").onclick = () => {
+  if (listening) { if (rec && rec.state === "recording") rec.stop(); else sr?.stop(); return; }
+  if (cfg().key && navigator.mediaDevices?.getUserMedia && window.MediaRecorder) startRecording();
+  else if (SR) startSR();
+};
+
+/* ---------------- extraction ---------------- */
+$("goBtn").onclick = async () => {
+  const text = $("voiceText").value.trim();
+  if (!text && !attach) { setStatus("سجّل ملاحظة أو أرفق مستندًا أولًا.", true); return; }
+  if (listening) { if (rec && rec.state === "recording") rec.stop(); else sr?.stop(); }
+  const btn = $("goBtn"); btn.disabled = true;
+  const label = btn.querySelector("span"); label.textContent = "جارٍ الاستخراج…";
+  const sp = el("div", "spin"); btn.prepend(sp); btn.querySelector("svg").hidden = true;
+  setStatus(""); lastDocText = "";
+  let r = null, engine = "local";
+  try {
+    if (cfg().key && navigator.onLine) {
+      try {
+        setStatus("Gemini يحلل…"); progress(0.15);
+        const g = await gemExtract(text, null, attach);
+        engine = "gemini";
+        r = {
+          note: String(g.note || text || ""), amount: g.amount == null ? null : Number(toAscii(g.amount)),
+          currency: g.currency || "SAR", date: /^\d{4}-\d{2}-\d{2}$/.test(g.date || "") ? g.date : todayISO(),
+          reference: g.reference || null, party: g.party || null, direction: g.direction === "in" ? "in" : "out",
+          bank: g.bank || null, mismatch: g.mismatch || null
+        };
+      } catch (e) { console.warn(e); toast(gemErrorText(e) + " سأستخدم المحرك المحلي.", 3200); }
+    }
+    if (!r) {
+      let docText = "";
+      if (attach) docText = await readDocLocally(attach);
+      lastDocText = docText;
+      r = QExtract.extract(text, docText);
+    }
+    draft = { ...r, raw: text, engine };
+    showReview();
+    setStatus("");
+  } catch (e) {
+    console.error(e); setStatus("صار خطأ أثناء القراءة. حاول مرة ثانية.", true);
+  } finally {
+    progress(null); btn.disabled = false; sp.remove(); btn.querySelector("svg").hidden = false; label.textContent = "استخراج";
+  }
+};
+
+/* ---------------- review / edit form ---------------- */
+const KEYS = ["amount", "direction", "date", "currency", "party", "reference", "bank", "note"];
+function fieldsHTML(p) {
+  return `
+  <div class="f"><label for="${p}amount">المبلغ</label><input id="${p}amount" class="num" inputmode="decimal"></div>
+  <div class="f"><label for="${p}direction">النوع</label><select id="${p}direction"><option value="out">صادر</option><option value="in">وارد</option></select></div>
+  <div class="f"><label for="${p}date">التاريخ</label><input id="${p}date" type="date"></div>
+  <div class="f"><label for="${p}currency">العملة</label><input id="${p}currency" class="num"></div>
+  <div class="f wide"><label for="${p}party">الطرف</label><input id="${p}party"></div>
+  <div class="f"><label for="${p}reference">المرجع</label><input id="${p}reference" class="num"></div>
+  <div class="f"><label for="${p}bank">البنك</label><input id="${p}bank"></div>
+  <div class="f wide"><label for="${p}note">الوصف</label><textarea id="${p}note"></textarea></div>`;
+}
+function fillForm(p, d) { for (const k of KEYS) $(p + k).value = d[k] ?? ""; }
+function readForm(p) {
+  const o = {}; for (const k of KEYS) o[k] = $(p + k).value.trim();
+  o.amount = Number(toAscii(o.amount).replace(/[^\d.]/g, "")) || 0;
+  o.currency = o.currency || "SAR"; o.date = o.date || todayISO();
+  return o;
+}
+$("revFields").innerHTML = fieldsHTML("r_");
+$("r_amount").addEventListener("input", e => e.target.classList.remove("missing"));
+function showReview() {
+  fillForm("r_", draft);
+  $("r_amount").classList.toggle("missing", !draft.amount);
+  $("revMismatch").hidden = !draft.mismatch; $("revMismatch").textContent = draft.mismatch ? "⚠︎ " + draft.mismatch : "";
+  $("rawBtn").hidden = !lastDocText;
+  $("review").hidden = false; $("review").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+$("rawBtn").onclick = () => { const s = openSheet("النص المقروء من المستند"); s.body.append(el("div", "raw", lastDocText)); };
+$("discardBtn").onclick = () => { $("review").hidden = true; draft = null; };
+$("saveBtn").onclick = async () => {
+  const btn = $("saveBtn"); btn.disabled = true;
+  try {
+    const d = readForm("r_");
+    const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+    let attachment = null;
+    if (attach) { attachment = { kind: attach.kind, name: attach.name }; await DB.putFile(id, attach.blob); }
+    const rec = { id, ...d, raw: draft?.raw || "", mismatch: draft?.mismatch || "", engine: draft?.engine || "local", attachment, createdAt: Date.now() };
+    await DB.put(rec);
+    records.push(rec); refreshMonths(); render();
+    $("review").hidden = true; draft = null; $("clearBtn").onclick();
+    toast("تم الحفظ");
+  } catch (e) { console.error(e); toast("تعذّر الحفظ"); }
+  finally { btn.disabled = false; }
+};
+
+/* ---------------- list ---------------- */
+const MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
+const monthOf = r => (r.date || "").slice(0, 7);
+const monthLabel = ym => { const [y, m] = ym.split("-"); return `${MONTHS[+m - 1] || m} ${y}`; };
+function sorted() { return records.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0)); }
+function filtered() {
+  const q = $("q").value.trim().toLowerCase(), m = $("monthSel").value;
+  return sorted().filter(r => (!m || monthOf(r) === m) && (!q || [r.party, r.reference, r.note, r.bank, String(r.amount)].some(v => String(v || "").toLowerCase().includes(q))));
+}
+let monthsInit = false;
+function refreshMonths() {
+  const sel = $("monthSel"), cur = sel.value;
+  const ms = [...new Set(records.map(monthOf).filter(Boolean))].sort().reverse();
+  sel.replaceChildren(new Option("كل الشهور", ""));
+  for (const m of ms) sel.append(new Option(monthLabel(m), m));
+  if (!monthsInit && ms.includes(todayISO().slice(0, 7))) { sel.value = todayISO().slice(0, 7); monthsInit = true; }
+  else sel.value = ms.includes(cur) ? cur : "";
+}
+const clipSVG = '<svg viewBox="0 0 24 24"><path d="M21 11.5 12.6 20a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15.6 7"/></svg>';
+function render() {
+  const rows = filtered();
+  const sum = dir => rows.filter(r => (r.direction === "in") === (dir === "in")).reduce((a, r) => a + (Number(r.amount) || 0), 0);
+  $("sPeriod").textContent = $("monthSel").value ? monthLabel($("monthSel").value) : "كل الشهور";
+  $("sOut").textContent = fmt(sum("out")); $("sIn").textContent = fmt(sum("in")); $("sCount").textContent = rows.length;
+  const tb = $("tbody"), cards = $("cards"); tb.replaceChildren(); cards.replaceChildren();
+  $("empty").hidden = rows.length > 0;
+  if (!rows.length) $("empty").replaceChildren(el("b", null, records.length ? "لا نتائج" : "لا توجد تحويلات بعد"), document.createTextNode(records.length ? "غيّر البحث أو الشهر" : "سجّل أول تحويل من الأعلى"));
+  for (const r of rows) {
+    const dir = r.direction === "in" ? "in" : "out";
+    const amtTxt = (dir === "in" ? "+" : "−") + fmt(r.amount) + " " + (r.currency || "");
+    const tr = document.createElement("tr");
+    const tdD = el("td", "num", r.date || ""); tdD.style.whiteSpace = "nowrap";
+    const tdP = el("td"); tdP.append(el("div", null, r.party || "—"), el("span", "pill " + dir, dir === "in" ? "وارد" : "صادر"));
+    const tdC = el("td", "clip"); if (r.attachment) { tdC.innerHTML = clipSVG; tdC.title = "مرفق"; }
+    tr.append(tdD, el("td", "amt " + dir, amtTxt), tdP, el("td", "ref", r.reference || "—"), el("td", "note", r.note || ""), tdC);
+    tr.onclick = () => openRecord(r); tb.append(tr);
+    const c = el("div", "rc"); c.tabIndex = 0;
+    const m = el("div", "m"); m.append(el("span", "num", r.date || ""));
+    if (r.reference) m.append(el("span", "ref", r.reference));
+    if (r.attachment) { const s = el("span", "clip"); s.innerHTML = clipSVG; m.append(s); }
+    c.append(el("div", "p", r.party || r.note || "—"), el("div", "amt " + dir, amtTxt), m);
+    if (r.party && r.note) { const n = el("div", "m", r.note); n.style.gridColumn = "1/-1"; c.append(n); }
+    c.onclick = () => openRecord(r); c.onkeydown = e => { if (e.key === "Enter") openRecord(r); };
+    cards.append(c);
+  }
+}
+$("q").oninput = render; $("monthSel").onchange = render;
+
+/* ---------------- sheets ---------------- */
+function openSheet(title) {
+  const bg = el("div", "sheet-bg"), sh = el("div", "sheet");
+  const head = el("div", "row"); const x = el("button", "icon-btn"); x.title = "إغلاق"; x.setAttribute("aria-label", "إغلاق");
+  x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+  head.append(el("h2", null, title), x); sh.append(head); bg.append(sh); document.body.append(bg);
+  const urls = [];
+  const close = () => { urls.forEach(u => URL.revokeObjectURL(u)); bg.remove(); };
+  x.onclick = close; bg.onclick = e => { if (e.target === bg) close(); };
+  return { body: sh, close, urls };
+}
+async function openRecord(r) {
+  const s = openSheet(r.party || "تحويل");
+  if (r.attachment) {
+    const blob = await DB.getFile(r.id).catch(() => null);
+    if (blob) {
+      const url = URL.createObjectURL(blob); s.urls.push(url);
+      if (r.attachment.kind === "pdf") {
+        const a = el("a", "ghost", "فتح المستند PDF"); a.href = url; a.target = "_blank"; a.rel = "noopener";
+        Object.assign(a.style, { display: "flex", alignItems: "center", textDecoration: "none" }); s.body.append(a);
+      } else { const img = el("img", "doc-prev"); img.src = url; img.alt = "المستند"; s.body.append(img); }
+    }
+  }
+  if (r.mismatch) s.body.append(el("div", "mismatch", "⚠︎ " + r.mismatch));
+  const f = el("div", "fields"); f.innerHTML = fieldsHTML("e_"); s.body.append(f); fillForm("e_", r);
+  if (r.raw) s.body.append(el("div", "status", "النص الأصلي: " + r.raw));
+  const act = el("div", "row"); const save = el("button", "primary"); save.append(el("span", null, "حفظ التعديل"));
+  const del = el("button", "ghost danger", "حذف"); act.append(save, del); s.body.append(act);
+  save.onclick = async () => {
+    save.disabled = true;
+    try { Object.assign(r, readForm("e_")); await DB.put(r); refreshMonths(); render(); toast("تم التعديل"); s.close(); }
+    catch { toast("تعذّر التعديل"); save.disabled = false; }
+  };
+  let armed = false;
+  del.onclick = async () => {
+    if (!armed) { armed = true; del.textContent = "اضغط مرة ثانية للتأكيد"; setTimeout(() => { armed = false; del.textContent = "حذف"; }, 3500); return; }
+    try { await DB.del(r.id); await DB.delFile(r.id).catch(() => {}); records = records.filter(x => x.id !== r.id); refreshMonths(); render(); toast("تم الحذف"); s.close(); }
+    catch { toast("تعذّر الحذف"); }
+  };
+}
+
+/* ---------------- settings (Gemini) ---------------- */
+function openSettings() {
+  const s = openSheet("الذكاء الاصطناعي (Gemini)");
+  const c = cfg();
+  const f = el("div", "fields");
+  f.innerHTML = `
+    <div class="f wide"><label for="g_key">مفتاح Gemini API</label><input id="g_key" class="num" autocomplete="off" spellcheck="false" placeholder="AIza…"></div>
+    <div class="f wide"><label for="g_model">النموذج</label><select id="g_model"></select></div>`;
+  s.body.append(f);
+  $("g_key").value = c.key;
+  for (const m of GEMINI_MODELS) $("g_model").append(new Option(m, m)); $("g_model").value = c.model;
+  const steps = el("ol", "status");
+  steps.style.paddingInlineStart = "20px"; steps.style.margin = "0";
+  for (const t of ["افتح aistudio.google.com/apikey وسجّل بحساب Google.", "اضغط Create API key وانسخه.", "الصقه هنا واضغط حفظ. المفتاح يبقى على جوالك فقط.", "تنبيه: في الباقة المجانية قد تستخدم Google البيانات المرسلة لتحسين خدماتها."]) steps.append(el("li", null, t));
+  s.body.append(steps);
+  const link = el("a", "ghost", "فتح Google AI Studio"); link.href = "https://aistudio.google.com/apikey"; link.target = "_blank"; link.rel = "noopener";
+  Object.assign(link.style, { display: "flex", alignItems: "center", justifyContent: "center", textDecoration: "none" });
+  s.body.append(link);
+  const out = el("div", "status"); out.hidden = true; s.body.append(out);
+  const row = el("div", "row"); const save = el("button", "primary"); save.append(el("span", null, "حفظ واختبار"));
+  const off = el("button", "ghost danger", "إيقاف"); row.append(save, off); s.body.append(row);
+  save.onclick = async () => {
+    const k = $("g_key").value.trim(); if (!k) { out.hidden = false; out.textContent = "الصق المفتاح أولًا."; return; }
+    ls.set("gemKey", k); ls.set("gemModel", $("g_model").value);
+    save.disabled = true; out.hidden = false; out.classList.remove("err"); out.textContent = "اختبار…";
+    try { await gemCall([{ text: 'أعد JSON: note="تم" و direction="out" و currency="SAR"' }]); out.textContent = "✓ يعمل"; refreshMic(); updateAiDot(); setTimeout(s.close, 700); }
+    catch (e) { out.classList.add("err"); out.textContent = gemErrorText(e) + " (" + e.message.slice(0, 120) + ")"; }
+    finally { save.disabled = false; }
+  };
+  off.onclick = () => { ls.del("gemKey"); refreshMic(); updateAiDot(); toast("تم الإيقاف، المحرك المحلي فقط"); s.close(); };
+}
+function updateAiDot() { $("aiBtn").classList.toggle("on-ai", !!cfg().key); $("aiBtn").title = cfg().key ? "Gemini مفعّل" : "تفعيل Gemini (اختياري)"; }
+
+/* ---------------- menu / export / backup ---------------- */
+$("moreBtn").onclick = e => { e.stopPropagation(); $("menu").hidden = !$("menu").hidden; };
+document.addEventListener("click", e => { if (!$("menu").hidden && !$("menu").contains(e.target)) $("menu").hidden = true; });
+async function shareOrDownload(blob, filename) {
+  const file = new File([blob], filename, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  const url = URL.createObjectURL(blob); const a = el("a"); a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+$("exportBtn").onclick = async () => {
+  const rows = filtered(); if (!rows.length) { toast("لا توجد بيانات للتصدير"); return; }
+  const head = ["التاريخ", "النوع", "المبلغ", "العملة", "الطرف", "المرجع", "البنك", "الوصف"];
+  const body = rows.map(r => [r.date, r.direction === "in" ? "وارد" : "صادر", Number(r.amount) || 0, r.currency, r.party, r.reference, r.bank, r.note]);
+  const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
+  ws["!cols"] = [12, 8, 14, 8, 26, 22, 18, 50].map(w => ({ wch: w }));
+  for (let i = 2; i <= body.length + 1; i++) if (ws["C" + i]) ws["C" + i].z = "#,##0.00";
+  const n = body.length + 2;
+  XLSX.utils.sheet_add_aoa(ws, [["", "الإجمالي صادر", { f: `SUMIF(B2:B${n - 1},"صادر",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي وارد", { f: `SUMIF(B2:B${n - 1},"وارد",C2:C${n - 1})`, z: "#,##0.00" }]], { origin: "A" + (n + 1) });
+  const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
+  XLSX.utils.book_append_sheet(wb, ws, "التحويلات");
+  const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  await shareOrDownload(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `transfers-${$("monthSel").value || "all"}.xlsx`);
+};
+$("backupBtn").onclick = async () => {
+  $("menu").hidden = true; toast("تجهيز النسخة…");
+  const out = { app: "qimam-transfers", version: 1, exportedAt: new Date().toISOString(), records: [] };
+  for (const r of records) {
+    const x = { ...r };
+    if (r.attachment) { const b = await DB.getFile(r.id).catch(() => null); if (b) { x.file = { type: b.type, data: await blobToB64(b) }; } }
+    out.records.push(x);
+  }
+  await shareOrDownload(new Blob([JSON.stringify(out)], { type: "application/json" }), `transfers-backup-${todayISO()}.json`);
+};
+$("restoreBtn").onclick = () => { $("menu").hidden = true; $("restoreIn").click(); };
+$("restoreIn").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  try {
+    const j = JSON.parse(await f.text()); if (j.app !== "qimam-transfers" || !Array.isArray(j.records)) throw 0;
+    let n = 0;
+    for (const x of j.records) {
+      if (!x.id) continue; const { file, ...r } = x;
+      if (file?.data) await DB.putFile(r.id, b64ToBlob(file.data, file.type || "application/octet-stream"));
+      await DB.put(r); n++;
+    }
+    records = await DB.all(); refreshMonths(); render(); toast(`تم استرجاع ${n} عملية`);
+  } catch { toast("الملف غير صالح"); }
+};
+
+/* ---------------- AI button in header ---------------- */
+const aiBtn = el("button", "icon-btn"); aiBtn.id = "aiBtn"; aiBtn.setAttribute("aria-label", "إعدادات Gemini");
+aiBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>';
+$("exportBtn").before(aiBtn); aiBtn.onclick = openSettings;
+const st = document.createElement("style"); st.textContent = ".icon-btn.on-ai{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}"; document.head.append(st);
+updateAiDot();
+
+/* ---------------- boot ---------------- */
+DB.all().then(rs => { records = rs || []; refreshMonths(); render(); }).catch(() => render());
+if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+})();
