@@ -92,7 +92,9 @@ if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
 /* ---------------- state ---------------- */
 let records = [], attachments = [], draft = null, lastDocText = "";
-const clips = { r_: null, e_: null };   // voice clip per form: {blob, type, key?, removed?}
+const clips = { r_: null, e_: null };
+const voices = { r_: [], e_: [] };       // voice notes recorded while dictating the description
+let pendingVoices = [];   // voice clip per form: {blob, type, key?, removed?}
 
 /* draft text */
 $("voiceText").value = ls.get("draftText", "");
@@ -243,7 +245,7 @@ $("pasteBtn").onclick = async () => {
   } catch (e) { console.warn(e); pdfPasteHelp(); }
 };
 function clearAttach() { attachments.forEach(x => x.thumbUrl && URL.revokeObjectURL(x.thumbUrl)); attachments = []; renderAtt(); }
-$("clearBtn").onclick = () => { $("voiceText").value = ""; ls.del("draftText"); clearAttach(); setStatus(""); lastDocText = ""; };
+$("clearBtn").onclick = () => { pendingVoices = []; if (typeof renderPendingVoices === "function") renderPendingVoices(); $("voiceText").value = ""; ls.del("draftText"); clearAttach(); setStatus(""); lastDocText = ""; };
 
 /* ---------------- OCR (on-device, free) ---------------- */
 let ocrWorker = null;
@@ -411,11 +413,59 @@ function startSR(ta, btn, partialEl) {
   sr.onend = () => { listening = false; setMicBtn(srBtn, false); part(""); };
   try { sr.start(); listening = true; setMicBtn(btn, true); } catch { listening = false; setMicBtn(btn, false); }
 }
-$("micBtn").onclick = () => {
-  if (listening && srBtn === $("micBtn")) { stopDictation(); return; }
-  if (SR) startSR($("voiceText"), $("micBtn"), $("partial"));
-  else { $("voiceText").focus(); toast("استخدم مايك الكيبورد"); }
-};
+let vRec = null, vStream = null, vActive = false, vSrFailed = false, vTextBefore = "";
+async function startVoiceNote() {
+  const btn = $("micBtn"); vSrFailed = false; vTextBefore = $("voiceText").value;
+  let canRec = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+  if (canRec) {
+    try { vStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }); }
+    catch { canRec = false; }
+  }
+  vActive = true; btn.classList.add("on");
+  if (canRec) {
+    const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", ""].find(t => !t || MediaRecorder.isTypeSupported(t));
+    const chunks = [], t0 = Date.now();
+    vRec = new MediaRecorder(vStream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 24000 });
+    vRec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    vRec.onstop = async () => {
+      vStream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(chunks, { type: vRec.mimeType || type || "audio/mp4" });
+      if (blob.size < 1500) return;
+      pendingVoices.push({ blob, type: blob.type, secs: Math.round((Date.now() - t0) / 1000) });
+      renderPendingVoices();
+      const gotText = $("voiceText").value.trim() !== vTextBefore.trim();
+      if (!gotText && cfg().key && navigator.onLine) {   // live dictation didn't run alongside recording → Gemini writes it
+        setStatus("Gemini يكتب كلامك…");
+        try {
+          const txt = await gemText([{ text: "اكتب نص هذا التسجيل الصوتي حرفيًا بعربية صحيحة (لهجة سعودية)، بدون تلخيص أو إضافة. الأرقام بالإنجليزية." }, { inline_data: { mime_type: "audio/wav", data: await blobToB64(await toWav16k(blob)) } }]);
+          if (txt) { const ta = $("voiceText"); ta.value = (ta.value.trim() ? ta.value.trim() + " " : "") + txt; ta.dispatchEvent(new Event("input")); }
+        } catch (e) { toast(gemErrorText(e)); }
+        finally { setStatus(""); }
+      }
+    };
+    vRec.start();
+  }
+  if (SR) {
+    startSR($("voiceText"), null, $("partial"));
+    sr.onerror = e => { vSrFailed = true; if (!canRec && /not-allowed|service-not-allowed/.test(e.error)) toast("التعرف الصوتي غير متاح هنا. استخدم مايك الكيبورد.", 3500); };
+  } else if (!canRec) { vActive = false; btn.classList.remove("on"); $("voiceText").focus(); toast("استخدم مايك الكيبورد"); }
+}
+function stopVoiceNote() {
+  vActive = false; $("micBtn").classList.remove("on");
+  stopDictation();
+  if (vRec && vRec.state === "recording") vRec.stop();
+}
+$("micBtn").onclick = () => { if (vActive) stopVoiceNote(); else startVoiceNote(); };
+function renderPendingVoices() {
+  const box = $("voiceList"); box.replaceChildren(); box.hidden = !pendingVoices.length;
+  pendingVoices.forEach((v, i) => {
+    const row = el("div", "clip-row"); const url = URL.createObjectURL(v.blob);
+    const au = el("audio"); au.controls = true; au.src = url; au.preload = "metadata";
+    const rm = el("button", "icon-btn sm"); rm.title = "حذف التسجيل"; rm.setAttribute("aria-label", rm.title); rm.innerHTML = ICON.x;
+    rm.onclick = () => { URL.revokeObjectURL(url); pendingVoices.splice(i, 1); renderPendingVoices(); };
+    row.append(au, rm); box.append(row);
+  });
+}
 function refreshMic() { $("micBtn").hidden = false; }
 refreshMic();
 /* compressed voice clip (AAC/Opus ~24 kbps) for "البيان" */
@@ -440,6 +490,34 @@ async function toggleClip(p, btn) {
     renderClip(p);
   };
   clipRec.start(); btn.classList.add("on"); btn.title = "إيقاف التسجيل";
+}
+function renderVoices(p) {
+  const box = $(p + "vlist"); if (!box) return; box.replaceChildren();
+  const list = voices[p].filter(v => !v.removed); box.hidden = !list.length;
+  if (list.length) box.append(el("label", null, "الملاحظة الصوتية"));
+  voices[p].forEach((v, i) => {
+    if (v.removed) return;
+    const row = el("div", "clip-row"); const url = URL.createObjectURL(v.blob);
+    const au = el("audio"); au.controls = true; au.src = url; au.preload = "metadata";
+    const rm = el("button", "icon-btn sm"); rm.title = "حذف التسجيل"; rm.setAttribute("aria-label", rm.title); rm.innerHTML = ICON.x;
+    rm.onclick = () => { URL.revokeObjectURL(url); if (v.key) v.removed = true; else voices[p].splice(i, 1); renderVoices(p); };
+    const toB = el("button", "ghost sm", "نص ← البيان"); toB.onclick = () => transcribeBlob(v.blob, p + "bayan", toB);
+    const toN = el("button", "ghost sm", "نص ← الوصف"); toN.onclick = () => transcribeBlob(v.blob, p + "note", toN);
+    const r2 = el("div", "row"); r2.append(toB, toN);
+    row.append(au, rm, r2); box.append(row);
+  });
+}
+async function transcribeBlob(blob, targetId, btn) {
+  if (!cfg().key) { toast("تحويل التسجيل لنص يحتاج تفعيل Gemini (زر ✨)", 3500); return; }
+  if (!navigator.onLine) { toast("لا يوجد إنترنت"); return; }
+  const lbl = btn.textContent; btn.disabled = true; btn.textContent = "جارٍ التحويل…";
+  try {
+    const txt = await gemText([{ text: "اكتب نص هذا التسجيل الصوتي حرفيًا بعربية صحيحة (لهجة سعودية)، بدون تلخيص أو إضافة. الأرقام بالإنجليزية." }, { inline_data: { mime_type: "audio/wav", data: await blobToB64(await toWav16k(blob)) } }]);
+    if (!txt) { toast("ما طلع نص من التسجيل"); return; }
+    const ta = $(targetId); ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + txt; ta.dispatchEvent(new Event("input"));
+    toast("أُضيف النص");
+  } catch (e) { console.warn(e); toast(gemErrorText(e)); }
+  finally { btn.disabled = false; btn.textContent = lbl; }
 }
 async function transcribeClip(p, field, btn) {
   const c = clips[p]; if (!c) return;
@@ -474,7 +552,7 @@ function renderClip(p) {
 $("goBtn").onclick = async () => {
   const text = $("voiceText").value.trim();
   if (!text) { setStatus(attachments.length ? "اضغط زر المستند على المرفق لتحويله إلى نص أولًا، أو اكتب الوصف." : "سجّل أو اكتب الوصف أولًا.", true); return; }
-  if (listening) stopDictation();
+  if (vActive) { stopVoiceNote(); await new Promise(r => setTimeout(r, 400)); } else if (listening) stopDictation();
   const btn = $("goBtn"); btn.disabled = true;
   const label = btn.querySelector("span"); label.textContent = "جارٍ الاستخراج…";
   const sp = el("div", "spin"); btn.prepend(sp); btn.querySelector("svg").hidden = true;
@@ -540,6 +618,7 @@ function fieldsHTML(p) {
   <div class="f"><label for="${p}cost_center">مركز التكلفة</label><select id="${p}cost_center"><option value="">—</option>${COST_CENTERS.map(c => `<option>${c}</option>`).join("")}</select></div>
   <div class="f"><label for="${p}reference">المرجع</label><input id="${p}reference" class="num"></div>
   <div class="f wide"><label for="${p}note">الوصف</label><textarea id="${p}note"></textarea></div>
+  <div class="f wide vlist" id="${p}vlist" hidden></div>
   <div class="f wide bayan">
     <div class="lbl-row"><label for="${p}bayan">البيان</label>
       <button type="button" class="icon-btn sm mic" id="${p}bayan_mic" title="إملاء البيان" aria-label="إملاء البيان"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
@@ -580,7 +659,7 @@ function fillForm(p, d) {
     if (SR) startSR($(p + "bayan"), $(p + "bayan_mic"), $(p + "bayan_partial")); else { $(p + "bayan").focus(); toast("استخدم مايك الكيبورد"); }
   };
   $(p + "bayan_rec").onclick = () => toggleClip(p, $(p + "bayan_rec"));
-  renderClip(p);
+  renderClip(p); renderVoices(p);
 }
 function showDate(p) { const v = $(p + "date").value; const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v); $(p + "date_show").textContent = m ? `${m[3]}/${m[2]}/${m[1]}` : ""; }
 function bindDate(p) { const i = $(p + "date"); i.oninput = i.onchange = () => showDate(p); showDate(p); }
@@ -601,7 +680,7 @@ function readForm(p) {
 $("revFields").innerHTML = fieldsHTML("r_");
 $("r_amount").addEventListener("input", e => e.target.classList.remove("missing"));
 function showReview() {
-  clips.r_ = null;
+  clips.r_ = null; voices.r_ = pendingVoices.slice();
   const eg = $("revEngine"), ai = draft.engine === "gemini";
   eg.className = "engine " + (ai ? "ai" : "local");
   eg.textContent = ai ? "✨ Gemini" : (cfg().key ? "⚠︎ تعذّر Gemini، استُخدم المحرك المحلي" : "⚠︎ بدون ذكاء اصطناعي، اضغط لتفعيل Gemini");
@@ -624,10 +703,12 @@ $("saveBtn").onclick = async () => {
     for (const [n, at] of attachments.entries()) { const key = `${id}:${n}`; await DB.putFile(key, at.blob); atts.push({ key, kind: at.kind, name: at.name, type: at.type }); }
     let audio = null;
     if (clips.r_ && !clips.r_.removed) { const key = `${id}:audio`; await DB.putFile(key, clips.r_.blob); audio = { key, type: clips.r_.type, secs: clips.r_.secs }; }
-    const rec = { id, ...d, raw: draft?.raw || "", mismatch: draft?.mismatch || "", engine: draft?.engine || "local", attachments: atts, audio, createdAt: Date.now() };
+    const vs = [];
+    for (const [n, v] of voices.r_.entries()) { const key = `${id}:voice${n}`; await DB.putFile(key, v.blob); vs.push({ key, type: v.type, secs: v.secs }); }
+    const rec = { id, ...d, raw: draft?.raw || "", mismatch: draft?.mismatch || "", engine: draft?.engine || "local", attachments: atts, audio, voices: vs, createdAt: Date.now() };
     await DB.put(rec);
     records.push(rec); refreshMonths(); render();
-    $("review").hidden = true; draft = null; clips.r_ = null; $("clearBtn").onclick();
+    $("review").hidden = true; draft = null; clips.r_ = null; voices.r_ = []; pendingVoices = []; renderPendingVoices(); $("clearBtn").onclick();
     toast("تم الحفظ");
   } catch (e) { console.error(e); toast("تعذّر الحفظ"); }
   finally { btn.disabled = false; }
@@ -637,6 +718,7 @@ function fileKeys(r) {
   const ks = (r.attachments || []).map(x => x.key);
   if (r.attachment) ks.push(r.id);          // legacy single attachment
   if (r.audio?.key) ks.push(r.audio.key);
+  for (const v of r.voices || []) ks.push(v.key);
   return ks;
 }
 function attList(r) { return (r.attachments || []).concat(r.attachment ? [{ key: r.id, kind: r.attachment.kind, name: r.attachment.name }] : []); }
@@ -687,7 +769,7 @@ function render() {
     if (r.cost_center) m.append(el("span", "pill cc", r.cost_center));
     if (r.reference) m.append(el("span", "ref", r.reference));
     if (nAtt) { const s = el("span", "clip"); s.innerHTML = clipSVG; if (nAtt > 1) s.append(String(nAtt)); m.append(s); }
-    if (r.audio) m.append(el("span", null, "🎙"));
+    if (r.audio || r.voices?.length) m.append(el("span", null, "🎙"));
     c.append(el("div", "p", title || r.note || "—"), el("div", "amt " + dir, amtTxt), m);
     if (title && r.note) { const n = el("div", "m", r.note); n.style.gridColumn = "1/-1"; c.append(n); }
     c.onclick = () => openRecord(r); c.onkeydown = e => { if (e.key === "Enter") openRecord(r); };
@@ -720,6 +802,8 @@ async function openRecord(r) {
   }
   clips.e_ = null;
   if (r.audio?.key) { const b = await DB.getFile(r.audio.key).catch(() => null); if (b) clips.e_ = { blob: b, type: r.audio.type, key: r.audio.key, secs: r.audio.secs }; }
+  voices.e_ = [];
+  for (const v of r.voices || []) { const b = await DB.getFile(v.key).catch(() => null); if (b) voices.e_.push({ blob: b, type: v.type, key: v.key, secs: v.secs }); }
   if (r.mismatch) s.body.append(el("div", "mismatch", "⚠︎ " + r.mismatch));
   const f = el("div", "fields"); f.innerHTML = fieldsHTML("e_"); s.body.append(f); fillForm("e_", r);
   if (r.raw) s.body.append(el("div", "status", "النص الأصلي: " + r.raw));
@@ -732,6 +816,8 @@ async function openRecord(r) {
       const c = clips.e_;
       if (c?.removed) { if (r.audio?.key) await DB.delFile(r.audio.key).catch(() => {}); r.audio = null; }
       else if (c && !c.key) { const key = `${r.id}:audio`; await DB.putFile(key, c.blob); r.audio = { key, type: c.type, secs: c.secs }; }
+      for (const v of voices.e_) if (v.removed && v.key) await DB.delFile(v.key).catch(() => {});
+      r.voices = voices.e_.filter(v => !v.removed && v.key).map(v => ({ key: v.key, type: v.type, secs: v.secs }));
       await DB.put(r); refreshMonths(); render(); toast("تم التعديل"); s.close();
     }
     catch { toast("تعذّر التعديل"); save.disabled = false; }
