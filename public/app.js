@@ -155,6 +155,7 @@ async function sniff(f) {
   if (/^image\//.test(f.type || "")) return f.type;
   return "";
 }
+let fileSink = null;   // when a record sheet is open, new attachments go there
 async function addFile(f, name) {
   const real = await sniff(f);
   const pdf = real === "application/pdf";
@@ -165,8 +166,9 @@ async function addFile(f, name) {
     let stored, thumb;
     if (pdf) { stored = f.type === "application/pdf" ? f : new Blob([f], { type: "application/pdf" }); try { thumb = await canvasToBlob(await pdfRender(await pdfOpen(stored), 1, 300), "image/jpeg", 0.75); } catch { thumb = null; } }
     else { stored = await normalizeImage(f, 2400); thumb = stored; }
-    attachments.push({ blob: stored, kind: pdf ? "pdf" : "image", type: stored.type, name: name || f.name || (pdf ? "document.pdf" : "image.jpg"), thumbUrl: thumb ? URL.createObjectURL(thumb) : "" });
-    renderAtt(); setStatus("");
+    const item = { blob: stored, kind: pdf ? "pdf" : "image", type: stored.type, name: name || f.name || (pdf ? "document.pdf" : "image.jpg"), thumbUrl: thumb ? URL.createObjectURL(thumb) : "" };
+    if (fileSink) fileSink(item); else { attachments.push(item); renderAtt(); }
+    setStatus("");
   } catch (err) { console.error(err); setStatus("تعذّر قراءة الملف.", true); }
 }
 const ICON = {
@@ -225,7 +227,8 @@ function pdfPasteHelp() {
   go.onclick = () => { s.close(); $("fileIn").click(); };
   s.body.append(ol, go);
 }
-$("pasteBtn").onclick = async () => {
+$("pasteBtn").onclick = () => pasteFromClipboard();
+async function pasteFromClipboard() {
   if (!navigator.clipboard?.read) { toast("اضغط مطولًا في مربع النص واختر لصق"); $("voiceText").focus(); return; }
   try {
     const items = await navigator.clipboard.read(); let n = 0;
@@ -243,7 +246,7 @@ $("pasteBtn").onclick = async () => {
       else toast("نوع غير مدعوم في الحافظة: " + all.join("، "), 4000);
     }
   } catch (e) { console.warn(e); pdfPasteHelp(); }
-};
+}
 function clearAttach() { attachments.forEach(x => x.thumbUrl && URL.revokeObjectURL(x.thumbUrl)); attachments = []; renderAtt(); }
 $("clearBtn").onclick = () => { pendingVoices = []; if (typeof renderPendingVoices === "function") renderPendingVoices(); $("voiceText").value = ""; ls.del("draftText"); clearAttach(); setStatus(""); lastDocText = ""; };
 
@@ -785,21 +788,47 @@ function openSheet(title) {
   x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
   head.append(el("h2", null, title), x); sh.append(head); bg.append(sh); document.body.append(bg);
   const urls = [];
-  const close = () => { urls.forEach(u => URL.revokeObjectURL(u)); bg.remove(); };
-  x.onclick = close; bg.onclick = e => { if (e.target === bg) close(); };
-  return { body: sh, close, urls };
+  const api = { body: sh, urls, onClose: null };
+  api.close = () => { urls.forEach(u => URL.revokeObjectURL(u)); bg.remove(); if (api.onClose) api.onClose(); };
+  x.onclick = api.close; bg.onclick = e => { if (e.target === bg) api.close(); };
+  return api;
 }
 async function openRecord(r) {
   const s = openSheet(r.party || "تحويل");
-  for (const at of attList(r)) {
-    const blob = await DB.getFile(at.key).catch(() => null);
-    if (!blob) continue;
-    const url = URL.createObjectURL(blob); s.urls.push(url);
-    if (at.kind === "pdf") {
-      const a = el("a", "ghost", "📄 " + (at.name || "مستند PDF")); a.href = url; a.target = "_blank"; a.rel = "noopener";
-      Object.assign(a.style, { display: "flex", alignItems: "center", textDecoration: "none" }); s.body.append(a);
-    } else { const img = el("img", "doc-prev"); img.src = url; img.alt = at.name || "المستند"; img.onclick = () => window.open(url, "_blank"); s.body.append(img); }
+  /* attachments: existing (can remove) + new ones (attach / paste) */
+  const existing = [];
+  for (const at of attList(r)) { const blob = await DB.getFile(at.key).catch(() => null); if (blob) existing.push({ ...at, blob, removed: false }); }
+  const staged = [];
+  const attBox = el("div", "atts"); s.body.append(attBox);
+  const attRow = el("div", "row");
+  const fin = el("input"); fin.type = "file"; fin.accept = "image/*,application/pdf"; fin.multiple = true; fin.hidden = true;
+  fin.onchange = async () => { const fs = [...fin.files]; fin.value = ""; for (const f of fs) await addFile(f); };
+  const bAtt = el("button", "icon-btn"); bAtt.title = "إرفاق مستند"; bAtt.setAttribute("aria-label", bAtt.title);
+  bAtt.innerHTML = '<svg viewBox="0 0 24 24"><path d="M21 11.5 12.6 20a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15.6 7"/></svg>';
+  bAtt.onclick = () => fin.click();
+  const bPaste = el("button", "icon-btn"); bPaste.title = "لصق مرفق من الحافظة"; bPaste.setAttribute("aria-label", bPaste.title);
+  bPaste.innerHTML = '<svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></svg>';
+  bPaste.onclick = () => pasteFromClipboard();
+  attRow.append(bAtt, bPaste, fin); s.body.append(attRow);
+  function renderSheetAtt() {
+    attBox.replaceChildren();
+    const show = (it, onRemove, isNew) => {
+      const url = URL.createObjectURL(it.blob); s.urls.push(url);
+      const wrap = el("div", "sheet-att");
+      if (it.kind === "pdf") {
+        const a = el("a", "ghost", "📄 " + (it.name || "مستند PDF")); a.href = url; a.target = "_blank"; a.rel = "noopener";
+        Object.assign(a.style, { display: "flex", alignItems: "center", textDecoration: "none", flex: "1", color: "var(--accent)", minHeight: "48px" }); wrap.append(a);
+      } else { const img = el("img", "doc-prev"); img.src = url; img.alt = it.name || "المستند"; img.onclick = () => window.open(url, "_blank"); wrap.append(img); }
+      if (isNew) wrap.append(el("span", "pill transfer new-tag", "جديد"));
+      const rm = el("button", "icon-btn sm rm"); rm.title = "إزالة المرفق"; rm.setAttribute("aria-label", rm.title); rm.innerHTML = ICON.x;
+      rm.onclick = onRemove; wrap.append(rm); attBox.append(wrap);
+    };
+    existing.forEach(it => { if (!it.removed) show(it, () => { it.removed = true; renderSheetAtt(); }, false); });
+    staged.forEach((it, i) => show(it, () => { staged.splice(i, 1); renderSheetAtt(); }, true));
   }
+  renderSheetAtt();
+  fileSink = item => { staged.push(item); renderSheetAtt(); toast("أُضيف المرفق — اضغط حفظ التعديل"); };
+  s.onClose = () => { fileSink = null; };
   clips.e_ = null;
   if (r.audio?.key) { const b = await DB.getFile(r.audio.key).catch(() => null); if (b) clips.e_ = { blob: b, type: r.audio.type, key: r.audio.key, secs: r.audio.secs }; }
   voices.e_ = [];
@@ -816,6 +845,9 @@ async function openRecord(r) {
       const c = clips.e_;
       if (c?.removed) { if (r.audio?.key) await DB.delFile(r.audio.key).catch(() => {}); r.audio = null; }
       else if (c && !c.key) { const key = `${r.id}:audio`; await DB.putFile(key, c.blob); r.audio = { key, type: c.type, secs: c.secs }; }
+      for (const it of existing) if (it.removed) { await DB.delFile(it.key).catch(() => {}); if (it.key === r.id) r.attachment = null; }
+      r.attachments = (r.attachments || []).filter(x => !existing.some(it => it.removed && it.key === x.key));
+      for (const [n, it] of staged.entries()) { const key = `${r.id}:a${Date.now()}_${n}`; await DB.putFile(key, it.blob); r.attachments.push({ key, kind: it.kind, name: it.name, type: it.type }); }
       for (const v of voices.e_) if (v.removed && v.key) await DB.delFile(v.key).catch(() => {});
       r.voices = voices.e_.filter(v => !v.removed && v.key).map(v => ({ key: v.key, type: v.type, secs: v.secs }));
       await DB.put(r); refreshMonths(); render(); toast("تم التعديل"); s.close();
