@@ -134,7 +134,7 @@ async function pdfText(pdf) {
       row.items.push({ x: xpos, s: it.str });
     }
     rows.sort((a, b) => b.y - a.y);
-    for (const r of rows) out.push(r.items.sort((a, b) => b.x - a.x).map(i => i.s).join("  "));
+    for (const r of rows) out.push(r.items.sort((a, b) => b.x - a.x).map(i => i.s.normalize("NFKC")).join(" ").replace(/\s{2,}/g, " "));
   }
   return out.join("\n");
 }
@@ -156,7 +156,7 @@ async function sniff(f) {
 async function addFile(f, name) {
   const real = await sniff(f);
   const pdf = real === "application/pdf";
-  if (!pdf && !/^image\//.test(real)) { toast("نوع الملف غير مدعوم (صور أو PDF فقط)"); return; }
+  if (!pdf && !/^image\//.test(real)) { toast(`نوع الملف غير مدعوم (${f.type || "بدون نوع"}، ${f.size} بايت)`, 4000); return; }
   if (f.type !== real) f = new File([f], name || f.name || (pdf ? "document.pdf" : "image"), { type: real });
   setStatus("تجهيز المرفق…");
   try {
@@ -205,10 +205,24 @@ async function analyzeAttachment(i, btn) {
 $("fileIn").onchange = async e => { const fs = [...e.target.files]; e.target.value = ""; for (const f of fs) await addFile(f); };
 /* paste from WhatsApp / Photos / Files */
 document.addEventListener("paste", async e => {
-  const files = [...(e.clipboardData?.files || [])];
-  if (!files.length) return;           // plain text pastes normally into the box
+  const cd = e.clipboardData; if (!cd) return;
+  let files = [...(cd.files || [])];
+  if (!files.length) files = [...(cd.items || [])].filter(i => i.kind === "file").map(i => i.getAsFile()).filter(Boolean);
+  if (!files.length) {
+    const types = [...(cd.types || [])];
+    if (types.some(t => /pdf|com\.adobe/i.test(t))) { e.preventDefault(); pdfPasteHelp(); }
+    return;                              // plain text pastes normally into the box
+  }
   e.preventDefault(); for (const f of files) await addFile(f);
 });
+function pdfPasteHelp() {
+  const s = openSheet("إرفاق PDF من الواتساب");
+  const ol = el("ol", "status"); ol.style.paddingInlineStart = "20px"; ol.style.margin = "0"; ol.style.fontSize = "15px"; ol.style.lineHeight = "1.9";
+  for (const t of ["Safari لا يسمح بلصق ملفات PDF، الصور فقط.", "في الواتساب: اضغط مطولًا على الملف ← مشاركة ← حفظ في الملفات.", "في التطبيق: زر المشبك 📎 ← استعراض ← اختر الملف."]) ol.append(el("li", null, t));
+  const go = el("button", "primary"); go.append(el("span", null, "📎 إرفاق من الملفات"));
+  go.onclick = () => { s.close(); $("fileIn").click(); };
+  s.body.append(ol, go);
+}
 $("pasteBtn").onclick = async () => {
   if (!navigator.clipboard?.read) { toast("اضغط مطولًا في مربع النص واختر لصق"); $("voiceText").focus(); return; }
   try {
@@ -221,8 +235,12 @@ $("pasteBtn").onclick = async () => {
         if (s) { const ta = $("voiceText"); ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + s; ta.dispatchEvent(new Event("input")); n++; }
       }
     }
-    if (!n) toast("الحافظة فاضية أو فيها نوع غير مدعوم");
-  } catch (e) { console.warn(e); toast("ما سُمح بقراءة الحافظة، جرّب مرة ثانية"); }
+    if (!n) {
+      const all = items.flatMap(i => i.types);
+      if (!all.length || all.some(t => /pdf|adobe/i.test(t)) || all.every(t => /^text\//.test(t))) pdfPasteHelp();
+      else toast("نوع غير مدعوم في الحافظة: " + all.join("، "), 4000);
+    }
+  } catch (e) { console.warn(e); pdfPasteHelp(); }
 };
 function clearAttach() { attachments.forEach(x => x.thumbUrl && URL.revokeObjectURL(x.thumbUrl)); attachments = []; renderAtt(); }
 $("clearBtn").onclick = () => { $("voiceText").value = ""; ls.del("draftText"); clearAttach(); setStatus(""); lastDocText = ""; };
@@ -420,17 +438,22 @@ async function toggleClip(p, btn) {
     if (blob.size < 1500) return;
     clips[p] = { blob, type: blob.type, secs: Math.round((Date.now() - t0) / 1000) };
     renderClip(p);
-    if (cfg().key && navigator.onLine) {   // put its words into البيان, as spoken (no extraction)
-      const ta = $(p + "bayan"); const st = $(p + "clip_status"); if (st) { st.hidden = false; st.textContent = "Gemini يكتب المقطع…"; }
-      try {
-        const wav = await toWav16k(blob);
-        const txt = await gemText([{ text: "اكتب نص هذا التسجيل الصوتي حرفيًا بعربية صحيحة (لهجة سعودية)، بدون تلخيص أو إضافة. الأرقام بالإنجليزية." }, { inline_data: { mime_type: "audio/wav", data: await blobToB64(wav) } }]);
-        if (txt && ta) ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + txt;
-      } catch (e) { console.warn(e); toast(gemErrorText(e)); }
-      finally { if (st) st.hidden = true; }
-    }
   };
   clipRec.start(); btn.classList.add("on"); btn.title = "إيقاف التسجيل";
+}
+async function transcribeClip(p, field, btn) {
+  const c = clips[p]; if (!c) return;
+  if (!cfg().key) { toast("تحويل المقطع لنص يحتاج تفعيل Gemini (زر ✨)", 3500); return; }
+  if (!navigator.onLine) { toast("لا يوجد إنترنت"); return; }
+  const lbl = btn.textContent; btn.disabled = true; btn.textContent = "جارٍ التحويل…";
+  try {
+    const wav = await toWav16k(c.blob);
+    const txt = await gemText([{ text: "اكتب نص هذا التسجيل الصوتي حرفيًا بعربية صحيحة (لهجة سعودية)، بدون تلخيص أو إضافة. الأرقام بالإنجليزية." }, { inline_data: { mime_type: "audio/wav", data: await blobToB64(wav) } }]);
+    if (!txt) { toast("ما طلع نص من المقطع"); return; }
+    const ta = $(p + field); ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + txt; ta.dispatchEvent(new Event("input"));
+    toast(field === "bayan" ? "أُضيف النص للبيان" : "أُضيف النص للوصف");
+  } catch (e) { console.warn(e); toast(gemErrorText(e)); }
+  finally { btn.disabled = false; btn.textContent = lbl; }
 }
 function fmtSecs(s) { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 function renderClip(p) {
@@ -441,7 +464,10 @@ function renderClip(p) {
   const au = el("audio"); au.controls = true; au.src = url; au.preload = "metadata";
   const rm = el("button", "icon-btn sm"); rm.title = "حذف المقطع"; rm.setAttribute("aria-label", rm.title); rm.innerHTML = ICON.x;
   rm.onclick = () => { URL.revokeObjectURL(url); clips[p] = c.key ? { ...c, removed: true } : null; renderClip(p); };
-  box.append(au, rm);
+  const toB = el("button", "ghost sm", "نص ← البيان"); toB.title = "تحويل المقطع إلى نص وإضافته للبيان"; toB.onclick = () => transcribeClip(p, "bayan", toB);
+  const toN = el("button", "ghost sm", "نص ← الوصف"); toN.title = "تحويل المقطع إلى نص وإضافته للوصف"; toN.onclick = () => transcribeClip(p, "note", toN);
+  const row2 = el("div", "row"); row2.append(toB, toN);
+  box.append(au, rm, row2);
 }
 
 /* ---------------- extraction ---------------- */
