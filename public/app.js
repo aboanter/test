@@ -558,6 +558,7 @@ $("backupBtn").onclick = async () => {
     out.records.push(x);
   }
   await shareOrDownload(new Blob([JSON.stringify(out)], { type: "application/json" }), `transfers-backup-${todayISO()}.json`);
+  ls.set("lastBackup", String(Date.now())); checkBackup();
 };
 $("restoreBtn").onclick = () => { $("menu").hidden = true; $("restoreIn").click(); };
 $("restoreIn").onchange = async e => {
@@ -581,7 +582,17 @@ $("exportBtn").before(aiBtn); aiBtn.onclick = openSettings;
 const st = document.createElement("style"); st.textContent = ".icon-btn.on-ai{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}"; document.head.append(st);
 updateAiDot();
 
+/* ---------------- weekly backup reminder ---------------- */
+function checkBackup() {
+  const last = +ls.get("lastBackup", "0");
+  const oldest = records.reduce((m, r) => Math.min(m, r.createdAt || Date.now()), Date.now());
+  const since = last || oldest, due = records.length > 0 && Date.now() - since > 7 * 864e5;
+  $("moreBtn").classList.toggle("need-ai", due);
+  $("moreBtn").title = due ? "حان وقت النسخة الاحتياطية" : "نسخة احتياطية";
+  if (due && ls.get("backupNag", "") !== todayISO()) { ls.set("backupNag", todayISO()); setTimeout(() => toast("مر أسبوع بدون نسخة احتياطية — من ⋮ ← حفظ نسخة احتياطية", 4500), 1200); }
+}
+
 /* ---------------- boot ---------------- */
-DB.all().then(rs => { records = rs || []; refreshMonths(); render(); }).catch(() => render());
+DB.all().then(rs => { records = rs || []; refreshMonths(); render(); checkBackup(); }).catch(() => render());
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
 })();
