@@ -289,8 +289,9 @@ function startSR() {
 }
 $("micBtn").onclick = () => {
   if (listening) { if (rec && rec.state === "recording") rec.stop(); else sr?.stop(); return; }
-  if (cfg().key && navigator.mediaDevices?.getUserMedia && window.MediaRecorder) startRecording();
-  else if (SR) startSR();
+  // Live text first (Safari speech recognition); Gemini then understands and cleans it on "استخراج".
+  if (SR) startSR();
+  else if (cfg().key && navigator.mediaDevices?.getUserMedia && window.MediaRecorder) startRecording();
 };
 
 /* ---------------- extraction ---------------- */
