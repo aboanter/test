@@ -99,6 +99,11 @@ header h1{font-size:16px;font-weight:700;margin:0;color:var(--muted);white-space
 .f input[type=date]::-webkit-date-and-time-value{text-align:left}
 .f input.missing{border-color:var(--warn);background:var(--warn-soft)}
 .num{font-variant-numeric:tabular-nums;direction:ltr;text-align:right}
+.engine{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700;color:var(--muted);cursor:pointer}
+.engine.ai{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.engine.local{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--line));background:var(--warn-soft)}
+.icon-btn.need-ai{position:relative}
+.icon-btn.need-ai::after{content:"";position:absolute;top:6px;inset-inline-end:6px;width:8px;height:8px;border-radius:50%;background:var(--brand-orange)}
 .mismatch{background:var(--warn-soft);color:var(--warn);border-radius:10px;padding:8px 10px;font-size:14px;font-weight:600}
 .sum{position:relative;overflow:hidden;background:var(--hero-bg);color:var(--hero-fg);border-radius:var(--r);padding:16px;display:grid;grid-template-columns:1fr 1fr auto;gap:12px 16px;box-shadow:var(--shadow-md)}
 .sum::after{content:"";position:absolute;inset-inline-start:-40px;bottom:-60px;width:180px;height:180px;border-radius:50%;border:22px solid rgba(255,255,255,.06)}
@@ -210,6 +215,7 @@ tbody tr:hover{background:var(--surface-2)}
       </section>
 
       <section class="card review" id="review" hidden aria-label="مراجعة قبل الحفظ">
+        <button class="engine" id="revEngine" type="button"></button>
         <div class="mismatch" id="revMismatch" hidden></div>
         <div class="fields" id="revFields"></div>
         <div class="row">

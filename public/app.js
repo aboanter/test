@@ -370,6 +370,11 @@ function readForm(p) {
 $("revFields").innerHTML = fieldsHTML("r_");
 $("r_amount").addEventListener("input", e => e.target.classList.remove("missing"));
 function showReview() {
+  const eg = $("revEngine"), ai = draft.engine === "gemini";
+  eg.className = "engine " + (ai ? "ai" : "local");
+  eg.textContent = ai ? "✨ Gemini" : (cfg().key ? "⚠︎ تعذّر Gemini، استُخدم المحرك المحلي" : "⚠︎ بدون ذكاء اصطناعي، اضغط لتفعيل Gemini");
+  eg.title = ai ? "تمت القراءة بالذكاء الاصطناعي" : "تفعيل Gemini";
+  eg.onclick = ai ? null : openSettings;
   fillForm("r_", draft);
   $("r_amount").classList.toggle("missing", !draft.amount);
   $("revMismatch").hidden = !draft.mismatch; $("revMismatch").textContent = draft.mismatch ? "⚠︎ " + draft.mismatch : "";
@@ -516,7 +521,7 @@ function openSettings() {
   };
   off.onclick = () => { ls.del("gemKey"); refreshMic(); updateAiDot(); toast("تم الإيقاف، المحرك المحلي فقط"); s.close(); };
 }
-function updateAiDot() { $("aiBtn").classList.toggle("on-ai", !!cfg().key); $("aiBtn").title = cfg().key ? "Gemini مفعّل" : "تفعيل Gemini (اختياري)"; }
+function updateAiDot() { $("aiBtn").classList.toggle("on-ai", !!cfg().key); $("aiBtn").classList.toggle("need-ai", !cfg().key); $("aiBtn").title = cfg().key ? "Gemini مفعّل" : "تفعيل Gemini (اختياري)"; }
 
 /* ---------------- menu / export / backup ---------------- */
 $("moreBtn").onclick = e => { e.stopPropagation(); $("menu").hidden = !$("menu").hidden; };
