@@ -91,7 +91,8 @@ const DB = (() => {
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
 /* ---------------- state ---------------- */
-let records = [], attach = null, draft = null, lastDocText = "";
+let records = [], attachments = [], draft = null, lastDocText = "";
+const clips = { r_: null, e_: null };   // voice clip per form: {blob, type, key?, removed?}
 
 /* draft text */
 $("voiceText").value = ls.get("draftText", "");
@@ -137,23 +138,78 @@ async function pdfText(pdf) {
   }
   return out.join("\n");
 }
-$("fileIn").onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-  const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+const isPdfFile = f => f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
+async function addFile(f, name) {
+  const pdf = isPdfFile(f);
+  if (!pdf && !/^image\//.test(f.type || "")) { toast("نوع الملف غير مدعوم (صور أو PDF فقط)"); return; }
   setStatus("تجهيز المرفق…");
   try {
     let stored, thumb;
-    if (isPdf) { stored = f; const pdf = await pdfOpen(f); thumb = await canvasToBlob(await pdfRender(pdf, 1, 400), "image/jpeg", 0.8); }
+    if (pdf) { stored = f.type === "application/pdf" ? f : new Blob([f], { type: "application/pdf" }); try { thumb = await canvasToBlob(await pdfRender(await pdfOpen(stored), 1, 300), "image/jpeg", 0.75); } catch { thumb = null; } }
     else { stored = await normalizeImage(f, 2400); thumb = stored; }
-    clearAttach();
-    attach = { blob: stored, kind: isPdf ? "pdf" : "image", name: f.name, thumbUrl: URL.createObjectURL(thumb) };
-    $("att").hidden = false; $("attName").textContent = f.name; $("attImg").src = attach.thumbUrl;
-    setStatus("");
-  } catch (err) { console.error(err); setStatus("تعذّر قراءة الملف. جرّب لقطة شاشة بدل الملف.", true); }
+    attachments.push({ blob: stored, kind: pdf ? "pdf" : "image", type: stored.type, name: name || f.name || (pdf ? "document.pdf" : "image.jpg"), thumbUrl: thumb ? URL.createObjectURL(thumb) : "" });
+    renderAtt(); setStatus("");
+  } catch (err) { console.error(err); setStatus("تعذّر قراءة الملف.", true); }
+}
+const ICON = {
+  doc: '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg>'
 };
-function clearAttach() { if (attach?.thumbUrl) URL.revokeObjectURL(attach.thumbUrl); attach = null; $("att").hidden = true; }
-$("attClear").onclick = clearAttach;
-$("clearBtn").onclick = () => { $("voiceText").value = ""; ls.del("draftText"); clearAttach(); setStatus(""); };
+function renderAtt() {
+  const box = $("attList"); box.replaceChildren(); box.hidden = !attachments.length;
+  attachments.forEach((at, i) => {
+    const chip = el("div", "att");
+    if (at.thumbUrl) { const im = el("img"); im.src = at.thumbUrl; im.alt = ""; chip.append(im); }
+    else { const p = el("div", "pdf-ic", "PDF"); chip.append(p); }
+    chip.append(el("span", null, at.name));
+    const an = el("button", "icon-btn sm"); an.title = "تحويل المستند إلى نص"; an.setAttribute("aria-label", an.title); an.innerHTML = ICON.doc;
+    an.onclick = () => analyzeAttachment(i, an);
+    const rm = el("button", "icon-btn sm"); rm.title = "إزالة المرفق"; rm.setAttribute("aria-label", rm.title); rm.innerHTML = ICON.x;
+    rm.onclick = () => { if (at.thumbUrl) URL.revokeObjectURL(at.thumbUrl); attachments.splice(i, 1); renderAtt(); };
+    chip.append(an, rm); box.append(chip);
+  });
+}
+async function analyzeAttachment(i, btn) {
+  const at = attachments[i]; if (!at) return;
+  btn.disabled = true; const sp = el("div", "spin"); btn.replaceChildren(sp);
+  try {
+    let txt = "";
+    if (cfg().key && navigator.onLine) {
+      try { setStatus("Gemini يقرأ المستند…"); txt = await gemDocText(at); } catch (e) { console.warn(e); toast(gemErrorText(e) + " سأقرأه محليًا.", 3000); }
+    }
+    if (!txt) { setStatus("قراءة المستند…"); txt = await readDocLocally(at); }
+    txt = (txt || "").trim();
+    if (!txt) { toast("ما قدرت أقرأ نص من المستند"); return; }
+    const ta = $("voiceText"); ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + txt; ta.dispatchEvent(new Event("input"));
+    lastDocText = txt; toast("تم وضع نص المستند في المربع");
+  } catch (e) { console.error(e); toast("تعذّر قراءة المستند"); }
+  finally { setStatus(""); progress(null); btn.disabled = false; btn.innerHTML = ICON.doc; }
+}
+$("fileIn").onchange = async e => { const fs = [...e.target.files]; e.target.value = ""; for (const f of fs) await addFile(f); };
+/* paste from WhatsApp / Photos / Files */
+document.addEventListener("paste", async e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;           // plain text pastes normally into the box
+  e.preventDefault(); for (const f of files) await addFile(f);
+});
+$("pasteBtn").onclick = async () => {
+  if (!navigator.clipboard?.read) { toast("اضغط مطولًا في مربع النص واختر لصق"); $("voiceText").focus(); return; }
+  try {
+    const items = await navigator.clipboard.read(); let n = 0;
+    for (const it of items) {
+      const t = it.types.find(x => x === "application/pdf" || x.startsWith("image/"));
+      if (t) { const b = await it.getType(t); await addFile(new File([b], t === "application/pdf" ? "document.pdf" : "image." + (t.split("/")[1] || "png"), { type: t })); n++; }
+      else if (it.types.includes("text/plain")) {
+        const s = (await (await it.getType("text/plain")).text()).trim();
+        if (s) { const ta = $("voiceText"); ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + s; ta.dispatchEvent(new Event("input")); n++; }
+      }
+    }
+    if (!n) toast("الحافظة فاضية أو فيها نوع غير مدعوم");
+  } catch (e) { console.warn(e); toast("ما سُمح بقراءة الحافظة، جرّب مرة ثانية"); }
+};
+function clearAttach() { attachments.forEach(x => x.thumbUrl && URL.revokeObjectURL(x.thumbUrl)); attachments = []; renderAtt(); }
+$("clearBtn").onclick = () => { $("voiceText").value = ""; ls.del("draftText"); clearAttach(); setStatus(""); lastDocText = ""; };
 
 /* ---------------- OCR (on-device, free) ---------------- */
 let ocrWorker = null;
@@ -257,6 +313,20 @@ async function gemExtract(text, audioWav, a) {
   if (a) parts.push({ inline_data: { mime_type: a.kind === "pdf" ? "application/pdf" : "image/jpeg", data: await blobToB64(a.blob) } });
   return gemCall(parts);
 }
+async function gemText(parts) {
+  const { key, model } = cfg();
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0 } })
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(j?.error?.message || ("HTTP " + res.status)); e.status = res.status; throw e; }
+  return (j?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("").trim();
+}
+async function gemDocText(at) {
+  return gemText([{ text: "انسخ النص الموجود في هذا المستند البنكي كما هو بالضبط، سطرًا بسطر، بالعربية والإنجليزية كما يظهر، والأرقام بالإنجليزية. لا تلخّص ولا تشرح ولا تضف شيئًا." },
+    { inline_data: { mime_type: at.kind === "pdf" ? "application/pdf" : "image/jpeg", data: await blobToB64(at.blob) } }]);
+}
 function gemErrorText(e) {
   if (e.status === 400 && /key/i.test(e.message)) return "مفتاح Gemini غير صحيح.";
   if (e.status === 403) return "مفتاح Gemini مرفوض أو غير مفعّل.";
@@ -271,9 +341,7 @@ function gemErrorText(e) {
 // Mode B (no key): Safari / Chrome built-in speech recognition (ar-SA). Keyboard mic always works too.
 let rec = null, recChunks = [], recStream = null, pendingAudio = null, listening = false, sr = null;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-function refreshMic() { $("micBtn").hidden = !(cfg().key && navigator.mediaDevices?.getUserMedia && window.MediaRecorder) && !SR; }
-refreshMic();
-function micUI(on, label) { listening = on; $("micBtn").classList.toggle("on", on); const p = $("partial"); p.hidden = !label; p.textContent = label || ""; }
+
 async function toWav16k(blob) {
   const AC = window.AudioContext || window.webkitAudioContext;
   const ac = new AC(); const buf = await ac.decodeAudioData(await blob.arrayBuffer()); ac.close?.();
@@ -290,58 +358,80 @@ async function toWav16k(blob) {
   }
   return new Blob([out], { type: "audio/wav" });
 }
-async function startRecording() {
-  try { recStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-  catch { toast("لم يُسمح بالمايك. فعّله من الإعدادات أو استخدم مايك الكيبورد.", 3500); return; }
-  recChunks = [];
-  const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", ""].find(t => !t || MediaRecorder.isTypeSupported(t));
-  rec = new MediaRecorder(recStream, type ? { mimeType: type } : undefined);
-  rec.ondataavailable = e => e.data.size && recChunks.push(e.data);
-  rec.onstop = async () => {
-    recStream.getTracks().forEach(t => t.stop());
-    micUI(false, "");
-    const blob = new Blob(recChunks, { type: rec.mimeType || "audio/mp4" });
-    if (blob.size < 2000) return;
-    $("micBtn").disabled = true; setStatus("Gemini يكتب كلامك…");
-    try {
-      const wav = await toWav16k(blob);
-      const parts = [{ text: "اكتب نص هذا التسجيل الصوتي باللهجة السعودية بعربية صحيحة ونظيفة، وصحّح الكلمات حسب السياق (تحويلات بنكية، مبالغ، أسماء). اكتب الأرقام والمبالغ بالأرقام الإنجليزية. أعد JSON فيه transcript و note (نفس النص بعد التنظيف) و direction و currency." },
-        { inline_data: { mime_type: "audio/wav", data: await blobToB64(wav) } }];
-      const r = await gemCall(parts);
-      const t = (r.note || r.transcript || "").trim();
-      const ta = $("voiceText"); ta.value = (ta.value.trim() ? ta.value.trim() + " " : "") + t; ta.dispatchEvent(new Event("input"));
-      setStatus("");
-    } catch (e) { console.error(e); setStatus(gemErrorText(e) + " استخدم مايك الكيبورد.", true); }
-    finally { $("micBtn").disabled = false; }
-  };
-  rec.start(); micUI(true, "● جارٍ التسجيل… اضغط المايك للإيقاف");
-}
-function startSR() {
+let srBtn = null;
+function setMicBtn(btn, on) { if (btn) btn.classList.toggle("on", on); }
+function stopDictation() { if (sr) { try { sr.stop(); } catch {} } }
+/* live dictation into any textarea (Safari / Chrome speech recognition, ar-SA) */
+function startSR(ta, btn, partialEl) {
+  if (listening) stopDictation();
   sr = new SR(); sr.lang = "ar-SA"; sr.interimResults = true; sr.continuous = true;
-  const base = $("voiceText").value.trim(); let finalTxt = "";
+  const base = ta.value.trim(); let finalTxt = ""; srBtn = btn;
+  const part = t => { if (partialEl) { partialEl.hidden = !t; partialEl.textContent = t || ""; } };
   sr.onresult = e => {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) finalTxt += r[0].transcript + " "; else interim += r[0].transcript; }
-    $("voiceText").value = (base ? base + " " : "") + finalTxt.trim();
-    micUI(true, interim);
-    $("voiceText").dispatchEvent(new Event("input"));
+    ta.value = (base ? base + " " : "") + finalTxt.trim(); part(interim);
+    ta.dispatchEvent(new Event("input"));
   };
-  sr.onerror = e => { if (/not-allowed|service-not-allowed/.test(e.error)) { $("micBtn").hidden = true; toast("التعرف الصوتي غير متاح هنا. استخدم مايك الكيبورد.", 3500); } };
-  sr.onend = () => micUI(false, "");
-  try { sr.start(); micUI(true, ""); } catch { micUI(false, ""); }
+  sr.onerror = e => { if (/not-allowed|service-not-allowed/.test(e.error)) toast("التعرف الصوتي غير متاح هنا. استخدم مايك الكيبورد.", 3500); };
+  sr.onend = () => { listening = false; setMicBtn(srBtn, false); part(""); };
+  try { sr.start(); listening = true; setMicBtn(btn, true); } catch { listening = false; setMicBtn(btn, false); }
 }
 $("micBtn").onclick = () => {
-  if (listening) { if (rec && rec.state === "recording") rec.stop(); else sr?.stop(); return; }
-  // Live text first (Safari speech recognition); Gemini then understands and cleans it on "استخراج".
-  if (SR) startSR();
-  else if (cfg().key && navigator.mediaDevices?.getUserMedia && window.MediaRecorder) startRecording();
+  if (listening && srBtn === $("micBtn")) { stopDictation(); return; }
+  if (SR) startSR($("voiceText"), $("micBtn"), $("partial"));
+  else { $("voiceText").focus(); toast("استخدم مايك الكيبورد"); }
 };
+function refreshMic() { $("micBtn").hidden = false; }
+/* compressed voice clip (AAC/Opus ~24 kbps) for "البيان" */
+let clipRec = null, clipStream = null, clipForm = null;
+async function toggleClip(p, btn) {
+  if (clipRec && clipRec.state === "recording") { clipRec.stop(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { toast("التسجيل الصوتي غير مدعوم هنا"); return; }
+  if (listening) stopDictation();
+  try { clipStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }); }
+  catch { toast("لم يُسمح بالمايك. فعّله من إعدادات Safari.", 3500); return; }
+  const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", ""].find(t => !t || MediaRecorder.isTypeSupported(t));
+  const chunks = []; clipForm = p;
+  clipRec = new MediaRecorder(clipStream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 24000 });
+  clipRec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  const t0 = Date.now(); const tick = setInterval(() => { btn.title = "إيقاف التسجيل " + Math.round((Date.now() - t0) / 1000) + "ث"; }, 500);
+  clipRec.onstop = async () => {
+    clearInterval(tick); btn.classList.remove("on"); btn.title = "تسجيل مقطع صوتي";
+    clipStream.getTracks().forEach(t => t.stop());
+    const blob = new Blob(chunks, { type: clipRec.mimeType || type || "audio/mp4" });
+    if (blob.size < 1500) return;
+    clips[p] = { blob, type: blob.type, secs: Math.round((Date.now() - t0) / 1000) };
+    renderClip(p);
+    if (cfg().key && navigator.onLine) {   // put its words into البيان, as spoken (no extraction)
+      const ta = $(p + "bayan"); const st = $(p + "clip_status"); if (st) { st.hidden = false; st.textContent = "Gemini يكتب المقطع…"; }
+      try {
+        const wav = await toWav16k(blob);
+        const txt = await gemText([{ text: "اكتب نص هذا التسجيل الصوتي حرفيًا بعربية صحيحة (لهجة سعودية)، بدون تلخيص أو إضافة. الأرقام بالإنجليزية." }, { inline_data: { mime_type: "audio/wav", data: await blobToB64(wav) } }]);
+        if (txt && ta) ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + txt;
+      } catch (e) { console.warn(e); toast(gemErrorText(e)); }
+      finally { if (st) st.hidden = true; }
+    }
+  };
+  clipRec.start(); btn.classList.add("on"); btn.title = "إيقاف التسجيل";
+}
+function fmtSecs(s) { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+function renderClip(p) {
+  const box = $(p + "clip"); if (!box) return; box.replaceChildren();
+  const c = clips[p]; box.hidden = !c || c.removed;
+  if (!c || c.removed) return;
+  const url = URL.createObjectURL(c.blob);
+  const au = el("audio"); au.controls = true; au.src = url; au.preload = "metadata";
+  const rm = el("button", "icon-btn sm"); rm.title = "حذف المقطع"; rm.setAttribute("aria-label", rm.title); rm.innerHTML = ICON.x;
+  rm.onclick = () => { URL.revokeObjectURL(url); clips[p] = c.key ? { ...c, removed: true } : null; renderClip(p); };
+  box.append(au, rm);
+}
 
 /* ---------------- extraction ---------------- */
 $("goBtn").onclick = async () => {
   const text = $("voiceText").value.trim();
-  if (!text && !attach) { setStatus("سجّل ملاحظة أو أرفق مستندًا أولًا.", true); return; }
-  if (listening) { if (rec && rec.state === "recording") rec.stop(); else sr?.stop(); }
+  if (!text) { setStatus(attachments.length ? "اضغط زر المستند على المرفق لتحويله إلى نص أولًا، أو اكتب الوصف." : "سجّل أو اكتب الوصف أولًا.", true); return; }
+  if (listening) stopDictation();
   const btn = $("goBtn"); btn.disabled = true;
   const label = btn.querySelector("span"); label.textContent = "جارٍ الاستخراج…";
   const sp = el("div", "spin"); btn.prepend(sp); btn.querySelector("svg").hidden = true;
@@ -351,7 +441,7 @@ $("goBtn").onclick = async () => {
     if (cfg().key && navigator.onLine) {
       try {
         setStatus("Gemini يحلل…"); progress(0.15);
-        const g = await gemExtract(text, null, attach);
+        const g = await gemExtract(text, null, null);
         engine = "gemini";
         r = {
           note: String(g.note || text || ""), amount: g.amount == null ? null : Number(toAscii(g.amount)),
@@ -366,9 +456,7 @@ $("goBtn").onclick = async () => {
       } catch (e) { console.warn(e); toast(gemErrorText(e) + " سأستخدم المحرك المحلي.", 3200); }
     }
     if (!r) {
-      let docText = "";
-      if (attach) docText = await readDocLocally(attach);
-      lastDocText = docText;
+      const docText = "";
       r = QExtract.extract(text, docText);
       r.cost_center = costCenterIn(text);
       const accs = accountsIn(text + "\n" + (docText || "")).filter(h => h.id);
@@ -396,7 +484,7 @@ $("goBtn").onclick = async () => {
 };
 
 /* ---------------- review / edit form ---------------- */
-const KEYS = ["amount", "direction", "date", "currency", "cost_center", "reference", "note"];
+const KEYS = ["amount", "direction", "date", "currency", "cost_center", "reference", "note", "bayan"];
 const accOptions = () => `<option value="">— اختر —</option>` + ACCOUNTS.map(x => `<option value="${x.id}">${x.name}</option>`).join("");
 function fieldsHTML(p) {
   return `
@@ -408,7 +496,17 @@ function fieldsHTML(p) {
   <div class="f"><label id="${p}to_lbl" for="${p}to_acc">إلى</label><select id="${p}to_acc">${accOptions()}</select><input id="${p}to_txt" hidden></div>
   <div class="f"><label for="${p}cost_center">مركز التكلفة</label><select id="${p}cost_center"><option value="">—</option>${COST_CENTERS.map(c => `<option>${c}</option>`).join("")}</select></div>
   <div class="f"><label for="${p}reference">المرجع</label><input id="${p}reference" class="num"></div>
-  <div class="f wide"><label for="${p}note">الوصف</label><textarea id="${p}note"></textarea></div>`;
+  <div class="f wide"><label for="${p}note">الوصف</label><textarea id="${p}note"></textarea></div>
+  <div class="f wide bayan">
+    <div class="lbl-row"><label for="${p}bayan">البيان</label>
+      <button type="button" class="icon-btn sm mic" id="${p}bayan_mic" title="إملاء البيان" aria-label="إملاء البيان"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <button type="button" class="icon-btn sm rec" id="${p}bayan_rec" title="تسجيل مقطع صوتي" aria-label="تسجيل مقطع صوتي"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/></svg></button>
+    </div>
+    <textarea id="${p}bayan" class="bayan-ta"></textarea>
+    <div class="partial" id="${p}bayan_partial" hidden></div>
+    <div class="status" id="${p}clip_status" hidden></div>
+    <div class="clip-row" id="${p}clip" hidden></div>
+  </div>`;
 }
 function syncType(p) {
   const t = $(p + "direction").value;
@@ -434,6 +532,12 @@ function fillForm(p, d) {
   $(p + "direction").onchange = () => syncType(p);
   for (const id of ["from_acc", "to_acc"]) $(p + id).onchange = () => syncType(p);
   syncType(p); bindDate(p);
+  $(p + "bayan_mic").onclick = () => {
+    if (listening && srBtn === $(p + "bayan_mic")) { stopDictation(); return; }
+    if (SR) startSR($(p + "bayan"), $(p + "bayan_mic"), $(p + "bayan_partial")); else { $(p + "bayan").focus(); toast("استخدم مايك الكيبورد"); }
+  };
+  $(p + "bayan_rec").onclick = () => toggleClip(p, $(p + "bayan_rec"));
+  renderClip(p);
 }
 function showDate(p) { const v = $(p + "date").value; const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v); $(p + "date_show").textContent = m ? `${m[3]}/${m[2]}/${m[1]}` : ""; }
 function bindDate(p) { const i = $(p + "date"); i.oninput = i.onchange = () => showDate(p); showDate(p); }
@@ -454,6 +558,7 @@ function readForm(p) {
 $("revFields").innerHTML = fieldsHTML("r_");
 $("r_amount").addEventListener("input", e => e.target.classList.remove("missing"));
 function showReview() {
+  clips.r_ = null;
   const eg = $("revEngine"), ai = draft.engine === "gemini";
   eg.className = "engine " + (ai ? "ai" : "local");
   eg.textContent = ai ? "✨ Gemini" : (cfg().key ? "⚠︎ تعذّر Gemini، استُخدم المحرك المحلي" : "⚠︎ بدون ذكاء اصطناعي، اضغط لتفعيل Gemini");
@@ -466,22 +571,32 @@ function showReview() {
   $("review").hidden = false; $("review").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 $("rawBtn").onclick = () => { const s = openSheet("النص المقروء من المستند"); s.body.append(el("div", "raw", lastDocText)); };
-$("discardBtn").onclick = () => { $("review").hidden = true; draft = null; };
+$("discardBtn").onclick = () => { $("review").hidden = true; draft = null; clips.r_ = null; };
 $("saveBtn").onclick = async () => {
   const btn = $("saveBtn"); btn.disabled = true;
   try {
     const d = readForm("r_");
     const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
-    let attachment = null;
-    if (attach) { attachment = { kind: attach.kind, name: attach.name }; await DB.putFile(id, attach.blob); }
-    const rec = { id, ...d, raw: draft?.raw || "", mismatch: draft?.mismatch || "", engine: draft?.engine || "local", attachment, createdAt: Date.now() };
+    const atts = [];
+    for (const [n, at] of attachments.entries()) { const key = `${id}:${n}`; await DB.putFile(key, at.blob); atts.push({ key, kind: at.kind, name: at.name, type: at.type }); }
+    let audio = null;
+    if (clips.r_ && !clips.r_.removed) { const key = `${id}:audio`; await DB.putFile(key, clips.r_.blob); audio = { key, type: clips.r_.type, secs: clips.r_.secs }; }
+    const rec = { id, ...d, raw: draft?.raw || "", mismatch: draft?.mismatch || "", engine: draft?.engine || "local", attachments: atts, audio, createdAt: Date.now() };
     await DB.put(rec);
     records.push(rec); refreshMonths(); render();
-    $("review").hidden = true; draft = null; $("clearBtn").onclick();
+    $("review").hidden = true; draft = null; clips.r_ = null; $("clearBtn").onclick();
     toast("تم الحفظ");
   } catch (e) { console.error(e); toast("تعذّر الحفظ"); }
   finally { btn.disabled = false; }
 };
+
+function fileKeys(r) {
+  const ks = (r.attachments || []).map(x => x.key);
+  if (r.attachment) ks.push(r.id);          // legacy single attachment
+  if (r.audio?.key) ks.push(r.audio.key);
+  return ks;
+}
+function attList(r) { return (r.attachments || []).concat(r.attachment ? [{ key: r.id, kind: r.attachment.kind, name: r.attachment.name }] : []); }
 
 /* ---------------- list ---------------- */
 const MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
@@ -490,7 +605,7 @@ const monthLabel = ym => { const [y, m] = ym.split("-"); return `${MONTHS[+m - 1
 function sorted() { return records.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0)); }
 function filtered() {
   const q = $("q").value.trim().toLowerCase(), m = $("monthSel").value;
-  return sorted().filter(r => (!m || monthOf(r) === m) && (!q || [r.party, r.counterparty, accName(r.from_account), accName(r.to_account), r.cost_center, r.reference, r.note, String(r.amount)].some(v => String(v || "").toLowerCase().includes(q))));
+  return sorted().filter(r => (!m || monthOf(r) === m) && (!q || [r.party, r.counterparty, accName(r.from_account), accName(r.to_account), r.cost_center, r.reference, r.note, r.bayan, String(r.amount)].some(v => String(v || "").toLowerCase().includes(q))));
 }
 let monthsInit = false;
 function refreshMonths() {
@@ -519,7 +634,8 @@ function render() {
     const tdD = el("td", "num", r.date || ""); tdD.style.whiteSpace = "nowrap";
     const tdP = el("td"); tdP.append(el("div", null, title || "—"), el("span", "pill " + dir, TYPES[dir]));
     if (r.cost_center) tdP.append(" ", el("span", "pill cc", r.cost_center));
-    const tdC = el("td", "clip"); if (r.attachment) { tdC.innerHTML = clipSVG; tdC.title = "مرفق"; }
+    const nAtt = attList(r).length;
+    const tdC = el("td", "clip"); if (nAtt) { tdC.innerHTML = clipSVG; tdC.title = nAtt + " مرفق"; } if (r.audio) tdC.append(" 🎙");
     tr.append(tdD, el("td", "amt " + dir, amtTxt), tdP, el("td", "note", accTxt || "—"), el("td", "ref", r.reference || "—"), el("td", "note", r.note || ""), tdC);
     tr.onclick = () => openRecord(r); tb.append(tr);
     const c = el("div", "rc"); c.tabIndex = 0;
@@ -527,7 +643,8 @@ function render() {
     if (accTxt) m.append(el("span", "pill acc", accTxt));
     if (r.cost_center) m.append(el("span", "pill cc", r.cost_center));
     if (r.reference) m.append(el("span", "ref", r.reference));
-    if (r.attachment) { const s = el("span", "clip"); s.innerHTML = clipSVG; m.append(s); }
+    if (nAtt) { const s = el("span", "clip"); s.innerHTML = clipSVG; if (nAtt > 1) s.append(String(nAtt)); m.append(s); }
+    if (r.audio) m.append(el("span", null, "🎙"));
     c.append(el("div", "p", title || r.note || "—"), el("div", "amt " + dir, amtTxt), m);
     if (title && r.note) { const n = el("div", "m", r.note); n.style.gridColumn = "1/-1"; c.append(n); }
     c.onclick = () => openRecord(r); c.onkeydown = e => { if (e.key === "Enter") openRecord(r); };
@@ -549,16 +666,17 @@ function openSheet(title) {
 }
 async function openRecord(r) {
   const s = openSheet(r.party || "تحويل");
-  if (r.attachment) {
-    const blob = await DB.getFile(r.id).catch(() => null);
-    if (blob) {
-      const url = URL.createObjectURL(blob); s.urls.push(url);
-      if (r.attachment.kind === "pdf") {
-        const a = el("a", "ghost", "فتح المستند PDF"); a.href = url; a.target = "_blank"; a.rel = "noopener";
-        Object.assign(a.style, { display: "flex", alignItems: "center", textDecoration: "none" }); s.body.append(a);
-      } else { const img = el("img", "doc-prev"); img.src = url; img.alt = "المستند"; s.body.append(img); }
-    }
+  for (const at of attList(r)) {
+    const blob = await DB.getFile(at.key).catch(() => null);
+    if (!blob) continue;
+    const url = URL.createObjectURL(blob); s.urls.push(url);
+    if (at.kind === "pdf") {
+      const a = el("a", "ghost", "📄 " + (at.name || "مستند PDF")); a.href = url; a.target = "_blank"; a.rel = "noopener";
+      Object.assign(a.style, { display: "flex", alignItems: "center", textDecoration: "none" }); s.body.append(a);
+    } else { const img = el("img", "doc-prev"); img.src = url; img.alt = at.name || "المستند"; img.onclick = () => window.open(url, "_blank"); s.body.append(img); }
   }
+  clips.e_ = null;
+  if (r.audio?.key) { const b = await DB.getFile(r.audio.key).catch(() => null); if (b) clips.e_ = { blob: b, type: r.audio.type, key: r.audio.key, secs: r.audio.secs }; }
   if (r.mismatch) s.body.append(el("div", "mismatch", "⚠︎ " + r.mismatch));
   const f = el("div", "fields"); f.innerHTML = fieldsHTML("e_"); s.body.append(f); fillForm("e_", r);
   if (r.raw) s.body.append(el("div", "status", "النص الأصلي: " + r.raw));
@@ -566,13 +684,19 @@ async function openRecord(r) {
   const del = el("button", "ghost danger", "حذف"); act.append(save, del); s.body.append(act);
   save.onclick = async () => {
     save.disabled = true;
-    try { Object.assign(r, readForm("e_")); await DB.put(r); refreshMonths(); render(); toast("تم التعديل"); s.close(); }
+    try {
+      Object.assign(r, readForm("e_"));
+      const c = clips.e_;
+      if (c?.removed) { if (r.audio?.key) await DB.delFile(r.audio.key).catch(() => {}); r.audio = null; }
+      else if (c && !c.key) { const key = `${r.id}:audio`; await DB.putFile(key, c.blob); r.audio = { key, type: c.type, secs: c.secs }; }
+      await DB.put(r); refreshMonths(); render(); toast("تم التعديل"); s.close();
+    }
     catch { toast("تعذّر التعديل"); save.disabled = false; }
   };
   let armed = false;
   del.onclick = async () => {
     if (!armed) { armed = true; del.textContent = "اضغط مرة ثانية للتأكيد"; setTimeout(() => { armed = false; del.textContent = "حذف"; }, 3500); return; }
-    try { await DB.del(r.id); await DB.delFile(r.id).catch(() => {}); records = records.filter(x => x.id !== r.id); refreshMonths(); render(); toast("تم الحذف"); s.close(); }
+    try { await DB.del(r.id); for (const k of fileKeys(r)) await DB.delFile(k).catch(() => {}); records = records.filter(x => x.id !== r.id); refreshMonths(); render(); toast("تم الحذف"); s.close(); }
     catch { toast("تعذّر الحذف"); }
   };
 }
@@ -602,11 +726,11 @@ function openSettings() {
     const k = $("g_key").value.trim(); if (!k) { out.hidden = false; out.textContent = "الصق المفتاح أولًا."; return; }
     ls.set("gemKey", k); ls.set("gemModel", $("g_model").value);
     save.disabled = true; out.hidden = false; out.classList.remove("err"); out.textContent = "اختبار…";
-    try { await gemCall([{ text: 'أعد JSON: note="تم" و direction="out" و currency="SAR"' }]); out.textContent = "✓ يعمل"; refreshMic(); updateAiDot(); setTimeout(s.close, 700); }
+    try { await gemCall([{ text: 'أعد JSON: note="تم" و direction="out" و currency="SAR"' }]); out.textContent = "✓ يعمل"; updateAiDot(); setTimeout(s.close, 700); }
     catch (e) { out.classList.add("err"); out.textContent = gemErrorText(e) + " (" + e.message.slice(0, 120) + ")"; }
     finally { save.disabled = false; }
   };
-  off.onclick = () => { ls.del("gemKey"); refreshMic(); updateAiDot(); toast("تم الإيقاف، المحرك المحلي فقط"); s.close(); };
+  off.onclick = () => { ls.del("gemKey"); updateAiDot(); toast("تم الإيقاف، المحرك المحلي فقط"); s.close(); };
 }
 function updateAiDot() { $("aiBtn").classList.toggle("on-ai", !!cfg().key); $("aiBtn").classList.toggle("need-ai", !cfg().key); $("aiBtn").title = cfg().key ? "Gemini مفعّل" : "تفعيل Gemini (اختياري)"; }
 
@@ -623,12 +747,12 @@ async function shareOrDownload(blob, filename) {
 }
 $("exportBtn").onclick = async () => {
   const rows = filtered(); if (!rows.length) { toast("لا توجد بيانات للتصدير"); return; }
-  const head = ["التاريخ", "النوع", "المبلغ", "العملة", "من", "إلى", "مركز التكلفة", "المرجع", "الوصف"];
+  const head = ["التاريخ", "النوع", "المبلغ", "العملة", "من", "إلى", "مركز التكلفة", "المرجع", "الوصف", "البيان"];
   const body = rows.map(r0 => { const r = legacy({ ...r0 }), t = TYPES[r.direction] ? r.direction : "out";
     const from = t === "in" ? r.counterparty : accName(r.from_account), to = t === "out" ? r.counterparty : accName(r.to_account);
-    return [r.date, TYPES[t], Number(r.amount) || 0, r.currency, from || "", to || "", r.cost_center || "", r.reference || "", r.note || ""]; });
+    return [r.date, TYPES[t], Number(r.amount) || 0, r.currency, from || "", to || "", r.cost_center || "", r.reference || "", r.note || "", r.bayan || ""]; });
   const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
-  ws["!cols"] = [12, 8, 14, 8, 26, 26, 12, 22, 50].map(w => ({ wch: w }));
+  ws["!cols"] = [12, 8, 14, 8, 26, 26, 12, 22, 50, 50].map(w => ({ wch: w }));
   for (let i = 2; i <= body.length + 1; i++) if (ws["C" + i]) ws["C" + i].z = "#,##0.00";
   const n = body.length + 2;
   XLSX.utils.sheet_add_aoa(ws, [["", "الإجمالي صادر", { f: `SUMIF(B2:B${n - 1},"صادر",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي وارد", { f: `SUMIF(B2:B${n - 1},"وارد",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي تحويلات", { f: `SUMIF(B2:B${n - 1},"تحويل",C2:C${n - 1})`, z: "#,##0.00" }]], { origin: "A" + (n + 1) });
@@ -642,7 +766,8 @@ $("backupBtn").onclick = async () => {
   const out = { app: "qimam-transfers", version: 1, exportedAt: new Date().toISOString(), records: [] };
   for (const r of records) {
     const x = { ...r };
-    if (r.attachment) { const b = await DB.getFile(r.id).catch(() => null); if (b) { x.file = { type: b.type, data: await blobToB64(b) }; } }
+    x.files = [];
+    for (const k of fileKeys(r)) { const b = await DB.getFile(k).catch(() => null); if (b) x.files.push({ key: k, type: b.type, data: await blobToB64(b) }); }
     out.records.push(x);
   }
   await shareOrDownload(new Blob([JSON.stringify(out)], { type: "application/json" }), `transfers-backup-${todayISO()}.json`);
@@ -655,8 +780,9 @@ $("restoreIn").onchange = async e => {
     const j = JSON.parse(await f.text()); if (j.app !== "qimam-transfers" || !Array.isArray(j.records)) throw 0;
     let n = 0;
     for (const x of j.records) {
-      if (!x.id) continue; const { file, ...r } = x;
+      if (!x.id) continue; const { file, files, ...r } = x;
       if (file?.data) await DB.putFile(r.id, b64ToBlob(file.data, file.type || "application/octet-stream"));
+      for (const f of files || []) if (f?.key && f.data) await DB.putFile(f.key, b64ToBlob(f.data, f.type || "application/octet-stream"));
       await DB.put(r); n++;
     }
     records = await DB.all(); refreshMonths(); render(); toast(`تم استرجاع ${n} عملية`);
