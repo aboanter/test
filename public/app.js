@@ -8,6 +8,36 @@ const ls = {
 };
 const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"];
 const COST_CENTERS = ["الرياض", "المكلا"];
+const ACCOUNTS = [
+  { id: "rajhi_co_old", name: "الراجحي – الشركة (القديم)", short: "راجحي قديم" },
+  { id: "rajhi_co_new", name: "الراجحي – الشركة (الجديد)", short: "راجحي جديد" },
+  { id: "rajhi_personal", name: "الراجحي – شخصي", short: "راجحي شخصي" },
+  { id: "ahli_personal", name: "الأهلي – شخصي", short: "أهلي شخصي" },
+  { id: "cash_khaled", name: "صندوق خالد", short: "صندوق خالد" }
+];
+const ACC_IDS = ACCOUNTS.map(x => x.id);
+const accName = id => ACCOUNTS.find(x => x.id === id)?.name || "";
+const accShort = id => ACCOUNTS.find(x => x.id === id)?.short || "";
+const TYPES = { in: "وارد", out: "صادر", transfer: "تحويل" };
+/* Find our own accounts mentioned in text, in order of appearance. */
+function accountsIn(t) {
+  const n = QExtract.norm(t || ""), hits = [];
+  const add = (id, i) => { if (id && !hits.some(h => h.id === id)) hits.push({ id, i }); };
+  let m; const re = /(صندوق|الصندوق|كاش|نقدا|نقدي)|(الاهلي|اهلي|snb)|(الراجحي|راجحي)/g;
+  while ((m = re.exec(n))) {
+    if (m[1]) add("cash_khaled", m.index);
+    else if (m[2]) add("ahli_personal", m.index);
+    else {
+      const nxt = n.slice(m.index + m[0].length).search(/راجحي|الاهلي|صندوق/);
+      const win = n.slice(m.index, nxt < 0 ? m.index + 40 : m.index + m[0].length + Math.min(nxt, 40));
+      if (/قديم/.test(win)) add("rajhi_co_old", m.index);
+      else if (/جديد/.test(win)) add("rajhi_co_new", m.index);
+      else if (/شخصي|حسابي/.test(win) && !/شركه/.test(win)) add("rajhi_personal", m.index);
+      else hits.push({ id: null, i: m.index });
+    }
+  }
+  return hits.sort((x, y) => x.i - y.i);
+}
 function costCenterIn(t) {
   const n = QExtract.norm(t || "");
   if (/(^|[^ا-ي])(المكلا|مكلا)/.test(n)) return "المكلا";
@@ -168,8 +198,9 @@ const SCHEMA = {
   properties: {
     transcript: { type: "STRING" }, note: { type: "STRING" }, amount: { type: "NUMBER", nullable: true },
     currency: { type: "STRING" }, date: { type: "STRING", nullable: true }, reference: { type: "STRING", nullable: true },
-    party: { type: "STRING", nullable: true }, direction: { type: "STRING", enum: ["out", "in"] },
-    sender: { type: "STRING", nullable: true }, beneficiary: { type: "STRING", nullable: true },
+    direction: { type: "STRING", enum: ["in", "out", "transfer"] },
+    from_account: { type: "STRING", enum: ACC_IDS, nullable: true }, to_account: { type: "STRING", enum: ACC_IDS, nullable: true },
+    counterparty: { type: "STRING", nullable: true },
     cost_center: { type: "STRING", nullable: true },
     bank: { type: "STRING", nullable: true }, mismatch: { type: "STRING", nullable: true }
   },
@@ -188,11 +219,23 @@ ${hasAudio ? "- تسجيل صوتي باللهجة السعودية مرفق. ا
 - amount رقم فقط. currency رمز العملة (SAR افتراضيًا).
 - date بصيغة YYYY-MM-DD: من المستند إن وُجد، وإلا من الكلام (مثل "أمس") محسوبًا من تاريخ اليوم. حوّل الهجري إلى ميلادي.
 - reference: رقم المرجع/العملية حرفيًا من المستند أو الكلام. لا تخمّن؛ إن لم يظهر فـ null.
-- sender: اسم المحوِّل (من حوّل المبلغ). beneficiary: اسم المستفيد (من استلم المبلغ أو الحساب المحوَّل إليه). party: الطرف الآخر غيري.
-- direction: in إذا قال "تم استلام" أو "استلمت" أو "فلان حوّل لي/لنا" أو "حوّل إلى حسابي" أو "من قبل/من طرف فلان" (المبلغ دخل لي). out فقط إذا أنا حوّلت أو دفعت لغيري.
-- في حالة الوارد: sender هو الشخص أو المؤسسة اللي حوّل (مثال: "من قبل المحاسب أحمد" → sender = "المحاسب أحمد"، ويمكن إضافة جهته مثل "محاسب رؤية الهاتف")، و beneficiary = "حسابي" أو الحساب المذكور.
+كل عملية حركة فلوس من ثلاثة أنواع (direction):
+  • in (وارد): فلوس دخلت من عميل أو جهة خارجية إلى أحد حساباتنا. أمثلة: "تم استلام"، "استلمت"، "فلان حوّل لنا/لي"، "حوّل إلى حسابي"، "من قبل/من طرف فلان".
+  • out (صادر): فلوس خرجت من أحد حساباتنا لمصروف أو لجهة خارجية (إيجار، رواتب، فواتير، مورد...).
+  • transfer (تحويل): نقل بين حساباتنا نحن فقط (بنك إلى بنك، سحب من البنك إلى صندوق خالد، إيداع من الصندوق إلى البنك).
+حساباتنا (from_account / to_account) واحد من هذه المعرّفات فقط:
+  rajhi_co_old = حساب الشركة في الراجحي القديم
+  rajhi_co_new = حساب الشركة في الراجحي الجديد
+  rajhi_personal = حساب خالد الشخصي في الراجحي
+  ahli_personal = حساب خالد الشخصي في البنك الأهلي (أي ذكر للأهلي)
+  cash_khaled = صندوق خالد (الصندوق، كاش، نقدًا)
+- in: counterparty = العميل أو الجهة اللي حوّلت (شخص أو مؤسسة، مع جهته إن ذُكرت)، to_account = الحساب اللي استلم، from_account = null.
+- out: from_account = الحساب اللي دفع، counterparty = المصروف أو المستفيد (مثال: "إيجار المكتب – محمد")، to_account = null.
+- transfer: from_account و to_account من حساباتنا، counterparty = null.
+- إذا قال "الراجحي" لحساب الشركة بدون قديم/جديد، أو لم يتضح الحساب، فضع null ولا تخمّن.
+- الشخص الذي "فتح النظام" أو "أرسل الفاتورة" ليس طرفًا في الحركة.
 - cost_center: مركز التكلفة، واحد من: ${COST_CENTERS.join("، ")}، إن ذُكر (لا تعتبر "بنك الرياض" مركز تكلفة)، وإلا null.
-- bank: اسم البنك إن ظهر.
+- bank: اسم البنك الظاهر في المستند إن وُجد.
 - المستند مقدَّم على الكلام. إن اختلف المبلغ أو التاريخ أو الاسم بينهما، أو كان المستند ليس إشعار تحويل، أو لم يظهر مبلغ، فاكتب ذلك باختصار بالعربية في mismatch، وإلا null.
 - الأرقام بالإنجليزية.`;
 }
@@ -313,8 +356,10 @@ $("goBtn").onclick = async () => {
         r = {
           note: String(g.note || text || ""), amount: g.amount == null ? null : Number(toAscii(g.amount)),
           currency: g.currency || "SAR", date: /^\d{4}-\d{2}-\d{2}$/.test(g.date || "") ? g.date : todayISO(),
-          reference: g.reference || null, party: g.party || null, direction: g.direction === "in" ? "in" : "out",
-          sender: g.sender || null, beneficiary: g.beneficiary || null,
+          reference: g.reference || null, direction: TYPES[g.direction] ? g.direction : "out",
+          from_account: ACC_IDS.includes(g.from_account) ? g.from_account : null,
+          to_account: ACC_IDS.includes(g.to_account) ? g.to_account : null,
+          counterparty: g.counterparty || null,
           cost_center: COST_CENTERS.includes(g.cost_center) ? g.cost_center : costCenterIn(text),
           bank: g.bank || null, mismatch: g.mismatch || null
         };
@@ -325,8 +370,20 @@ $("goBtn").onclick = async () => {
       if (attach) docText = await readDocLocally(attach);
       lastDocText = docText;
       r = QExtract.extract(text, docText);
-      if (r.sender === undefined && r.beneficiary === undefined) { if (r.direction === "in") r.sender = r.party; else r.beneficiary = r.party; }
       r.cost_center = costCenterIn(text);
+      const accs = accountsIn(text + "\n" + (docText || "")).filter(h => h.id);
+      const isTr = accs.length >= 2 || /(تحويل داخلي|سحبت|سحب\s|اودعت|ايداع نقدي|نقلت)/.test(QExtract.norm(text));
+      if (isTr && accs.length >= 1) {
+        r.direction = "transfer"; r.from_account = accs[0]?.id || null; r.to_account = accs[1]?.id || null; r.counterparty = null;
+        if (!r.to_account && /(صندوق|كاش|سحب)/.test(QExtract.norm(text))) { r.to_account = "cash_khaled"; if (r.from_account === "cash_khaled") r.from_account = null; }
+      } else if (r.direction === "in") { r.counterparty = r.sender || r.party; r.to_account = accs[0]?.id || null; r.from_account = null; }
+      else {
+        r.counterparty = r.beneficiary || r.party; r.from_account = accs[0]?.id || null; r.to_account = null;
+        if (!r.counterparty) {   // "دفعت 1500 ريال إيجار المكتب من الصندوق" → "إيجار المكتب"
+          const mm = /(?:ريال|ر\.س|SAR)\s+(?:حق\s+|مقابل\s+|ل)?(.{3,40}?)(?=\s+(?:من|في|على|عن|بتاريخ|اليوم|امس|أمس)(?:\s|$)|[.،,]|$)/.exec(text);
+          if (mm) r.counterparty = mm[1].trim();
+        }
+      }
     }
     draft = { ...r, raw: text, engine };
     showReview();
@@ -339,25 +396,44 @@ $("goBtn").onclick = async () => {
 };
 
 /* ---------------- review / edit form ---------------- */
-const KEYS = ["amount", "direction", "date", "currency", "sender", "beneficiary", "cost_center", "reference", "bank", "note"];
+const KEYS = ["amount", "direction", "date", "currency", "cost_center", "reference", "note"];
+const accOptions = () => `<option value="">— اختر —</option>` + ACCOUNTS.map(x => `<option value="${x.id}">${x.name}</option>`).join("");
 function fieldsHTML(p) {
   return `
   <div class="f"><label for="${p}amount">المبلغ</label><input id="${p}amount" class="num" inputmode="decimal"></div>
-  <div class="f"><label for="${p}direction">النوع</label><select id="${p}direction"><option value="out">صادر</option><option value="in">وارد</option></select></div>
+  <div class="f"><label for="${p}direction">النوع</label><select id="${p}direction"><option value="in">وارد</option><option value="out">صادر</option><option value="transfer">تحويل بين حساباتي</option></select></div>
   <div class="f"><label for="${p}date">التاريخ</label><div class="date-wrap"><input id="${p}date" type="date" dir="ltr"><span class="date-show" id="${p}date_show"></span></div></div>
   <div class="f"><label for="${p}currency">العملة</label><input id="${p}currency" class="num"></div>
-  <div class="f"><label for="${p}sender">المحوِّل</label><input id="${p}sender"></div>
-  <div class="f"><label for="${p}beneficiary">المستفيد</label><input id="${p}beneficiary"></div>
+  <div class="f"><label id="${p}from_lbl" for="${p}from_acc">من</label><select id="${p}from_acc">${accOptions()}</select><input id="${p}from_txt" hidden></div>
+  <div class="f"><label id="${p}to_lbl" for="${p}to_acc">إلى</label><select id="${p}to_acc">${accOptions()}</select><input id="${p}to_txt" hidden></div>
   <div class="f"><label for="${p}cost_center">مركز التكلفة</label><select id="${p}cost_center"><option value="">—</option>${COST_CENTERS.map(c => `<option>${c}</option>`).join("")}</select></div>
-  <div class="f"><label for="${p}bank">البنك</label><input id="${p}bank"></div>
-  <div class="f wide"><label for="${p}reference">المرجع</label><input id="${p}reference" class="num"></div>
+  <div class="f"><label for="${p}reference">المرجع</label><input id="${p}reference" class="num"></div>
   <div class="f wide"><label for="${p}note">الوصف</label><textarea id="${p}note"></textarea></div>`;
 }
+function syncType(p) {
+  const t = $(p + "direction").value;
+  const fromIsAcc = t !== "in", toIsAcc = t !== "out";
+  $(p + "from_acc").hidden = !fromIsAcc; $(p + "from_txt").hidden = fromIsAcc;
+  $(p + "to_acc").hidden = !toIsAcc; $(p + "to_txt").hidden = toIsAcc;
+  $(p + "from_lbl").textContent = t === "in" ? "من (العميل)" : "من حساب";
+  $(p + "from_lbl").htmlFor = p + (fromIsAcc ? "from_acc" : "from_txt");
+  $(p + "to_lbl").textContent = t === "out" ? "إلى (المصروف / المستفيد)" : "إلى حساب";
+  $(p + "to_lbl").htmlFor = p + (toIsAcc ? "to_acc" : "to_txt");
+  for (const id of ["from_acc", "to_acc"]) { const s = $(p + id); s.classList.toggle("missing", !s.hidden && !s.value); }
+}
+function legacy(x) {   // records saved before accounts existed
+  if (x.counterparty == null) x.counterparty = (x.direction === "in" ? x.sender : x.beneficiary) || x.party || "";
+  return x;
+}
 function fillForm(p, d) {
-  const x = { ...d };
-  if (x.beneficiary == null && x.sender == null && x.party) { if (x.direction === "in") x.sender = x.party; else x.beneficiary = x.party; }
+  const x = legacy({ ...d });
   for (const k of KEYS) $(p + k).value = x[k] ?? "";
-  bindDate(p);
+  $(p + "from_acc").value = x.from_account || ""; $(p + "to_acc").value = x.to_account || "";
+  $(p + "from_txt").value = x.direction === "in" ? x.counterparty || "" : "";
+  $(p + "to_txt").value = x.direction === "out" ? x.counterparty || "" : "";
+  $(p + "direction").onchange = () => syncType(p);
+  for (const id of ["from_acc", "to_acc"]) $(p + id).onchange = () => syncType(p);
+  syncType(p); bindDate(p);
 }
 function showDate(p) { const v = $(p + "date").value; const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v); $(p + "date_show").textContent = m ? `${m[3]}/${m[2]}/${m[1]}` : ""; }
 function bindDate(p) { const i = $(p + "date"); i.oninput = i.onchange = () => showDate(p); showDate(p); }
@@ -365,7 +441,14 @@ function readForm(p) {
   const o = {}; for (const k of KEYS) o[k] = $(p + k).value.trim();
   o.amount = Number(toAscii(o.amount).replace(/[^\d.]/g, "")) || 0;
   o.currency = o.currency || "SAR"; o.date = o.date || todayISO();
-  o.party = (o.direction === "in" ? o.sender || o.beneficiary : o.beneficiary || o.sender) || "";
+  const t = o.direction;
+  o.from_account = t !== "in" ? $(p + "from_acc").value || null : null;
+  o.to_account = t !== "out" ? $(p + "to_acc").value || null : null;
+  o.counterparty = t === "in" ? $(p + "from_txt").value.trim() : t === "out" ? $(p + "to_txt").value.trim() : "";
+  o.party = t === "transfer" ? `${accName(o.from_account) || "؟"} ← ${accName(o.to_account) || "؟"}` : o.counterparty;
+  o.sender = t === "in" ? o.counterparty : accName(o.from_account);
+  o.beneficiary = t === "out" ? o.counterparty : accName(o.to_account);
+  o.bank = draft?.bank || o.bank || "";
   return o;
 }
 $("revFields").innerHTML = fieldsHTML("r_");
@@ -407,7 +490,7 @@ const monthLabel = ym => { const [y, m] = ym.split("-"); return `${MONTHS[+m - 1
 function sorted() { return records.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0)); }
 function filtered() {
   const q = $("q").value.trim().toLowerCase(), m = $("monthSel").value;
-  return sorted().filter(r => (!m || monthOf(r) === m) && (!q || [r.party, r.sender, r.beneficiary, r.cost_center, r.reference, r.note, r.bank, String(r.amount)].some(v => String(v || "").toLowerCase().includes(q))));
+  return sorted().filter(r => (!m || monthOf(r) === m) && (!q || [r.party, r.counterparty, accName(r.from_account), accName(r.to_account), r.cost_center, r.reference, r.note, String(r.amount)].some(v => String(v || "").toLowerCase().includes(q))));
 }
 let monthsInit = false;
 function refreshMonths() {
@@ -421,29 +504,32 @@ function refreshMonths() {
 const clipSVG = '<svg viewBox="0 0 24 24"><path d="M21 11.5 12.6 20a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15.6 7"/></svg>';
 function render() {
   const rows = filtered();
-  const sum = dir => rows.filter(r => (r.direction === "in") === (dir === "in")).reduce((a, r) => a + (Number(r.amount) || 0), 0);
+  const sum = dir => rows.filter(r => (r.direction || "out") === dir).reduce((a, r) => a + (Number(r.amount) || 0), 0);
   $("sPeriod").textContent = $("monthSel").value ? monthLabel($("monthSel").value) : "كل الشهور";
   $("sOut").textContent = fmt(sum("out")); $("sIn").textContent = fmt(sum("in")); $("sCount").textContent = rows.length;
   const tb = $("tbody"), cards = $("cards"); tb.replaceChildren(); cards.replaceChildren();
   $("empty").hidden = rows.length > 0;
   if (!rows.length) $("empty").replaceChildren(el("b", null, records.length ? "لا نتائج" : "لا توجد تحويلات بعد"), document.createTextNode(records.length ? "غيّر البحث أو الشهر" : "سجّل أول تحويل من الأعلى"));
   for (const r of rows) {
-    const dir = r.direction === "in" ? "in" : "out";
-    const amtTxt = (dir === "in" ? "+" : "−") + fmt(r.amount) + " " + (r.currency || "");
+    const dir = TYPES[r.direction] ? r.direction : "out";
+    const amtTxt = (dir === "in" ? "+" : dir === "out" ? "−" : "⇄ ") + fmt(r.amount) + " " + (r.currency || "");
+    const accTxt = dir === "in" ? (r.to_account ? "← " + accShort(r.to_account) : "") : dir === "out" ? (r.from_account ? "من " + accShort(r.from_account) : "") : "";
+    const title = dir === "transfer" ? `${accShort(r.from_account) || "؟"} ← ${accShort(r.to_account) || "؟"}` : (legacy({ ...r }).counterparty || r.party);
     const tr = document.createElement("tr");
     const tdD = el("td", "num", r.date || ""); tdD.style.whiteSpace = "nowrap";
-    const tdP = el("td"); tdP.append(el("div", null, r.party || "—"), el("span", "pill " + dir, dir === "in" ? "وارد" : "صادر"));
+    const tdP = el("td"); tdP.append(el("div", null, title || "—"), el("span", "pill " + dir, TYPES[dir]));
     if (r.cost_center) tdP.append(" ", el("span", "pill cc", r.cost_center));
     const tdC = el("td", "clip"); if (r.attachment) { tdC.innerHTML = clipSVG; tdC.title = "مرفق"; }
-    tr.append(tdD, el("td", "amt " + dir, amtTxt), tdP, el("td", "ref", r.reference || "—"), el("td", "note", r.note || ""), tdC);
+    tr.append(tdD, el("td", "amt " + dir, amtTxt), tdP, el("td", "note", accTxt || "—"), el("td", "ref", r.reference || "—"), el("td", "note", r.note || ""), tdC);
     tr.onclick = () => openRecord(r); tb.append(tr);
     const c = el("div", "rc"); c.tabIndex = 0;
     const m = el("div", "m"); m.append(el("span", "num", r.date || ""));
+    if (accTxt) m.append(el("span", "pill acc", accTxt));
     if (r.cost_center) m.append(el("span", "pill cc", r.cost_center));
     if (r.reference) m.append(el("span", "ref", r.reference));
     if (r.attachment) { const s = el("span", "clip"); s.innerHTML = clipSVG; m.append(s); }
-    c.append(el("div", "p", r.party || r.note || "—"), el("div", "amt " + dir, amtTxt), m);
-    if (r.party && r.note) { const n = el("div", "m", r.note); n.style.gridColumn = "1/-1"; c.append(n); }
+    c.append(el("div", "p", title || r.note || "—"), el("div", "amt " + dir, amtTxt), m);
+    if (title && r.note) { const n = el("div", "m", r.note); n.style.gridColumn = "1/-1"; c.append(n); }
     c.onclick = () => openRecord(r); c.onkeydown = e => { if (e.key === "Enter") openRecord(r); };
     cards.append(c);
   }
@@ -537,13 +623,15 @@ async function shareOrDownload(blob, filename) {
 }
 $("exportBtn").onclick = async () => {
   const rows = filtered(); if (!rows.length) { toast("لا توجد بيانات للتصدير"); return; }
-  const head = ["التاريخ", "النوع", "المبلغ", "العملة", "المحوِّل", "المستفيد", "مركز التكلفة", "المرجع", "البنك", "الوصف"];
-  const body = rows.map(r => [r.date, r.direction === "in" ? "وارد" : "صادر", Number(r.amount) || 0, r.currency, r.sender || (r.direction === "in" ? r.party : ""), r.beneficiary || (r.direction !== "in" ? r.party : ""), r.cost_center || "", r.reference, r.bank, r.note]);
+  const head = ["التاريخ", "النوع", "المبلغ", "العملة", "من", "إلى", "مركز التكلفة", "المرجع", "الوصف"];
+  const body = rows.map(r0 => { const r = legacy({ ...r0 }), t = TYPES[r.direction] ? r.direction : "out";
+    const from = t === "in" ? r.counterparty : accName(r.from_account), to = t === "out" ? r.counterparty : accName(r.to_account);
+    return [r.date, TYPES[t], Number(r.amount) || 0, r.currency, from || "", to || "", r.cost_center || "", r.reference || "", r.note || ""]; });
   const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
-  ws["!cols"] = [12, 8, 14, 8, 24, 24, 12, 22, 18, 50].map(w => ({ wch: w }));
+  ws["!cols"] = [12, 8, 14, 8, 26, 26, 12, 22, 50].map(w => ({ wch: w }));
   for (let i = 2; i <= body.length + 1; i++) if (ws["C" + i]) ws["C" + i].z = "#,##0.00";
   const n = body.length + 2;
-  XLSX.utils.sheet_add_aoa(ws, [["", "الإجمالي صادر", { f: `SUMIF(B2:B${n - 1},"صادر",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي وارد", { f: `SUMIF(B2:B${n - 1},"وارد",C2:C${n - 1})`, z: "#,##0.00" }]], { origin: "A" + (n + 1) });
+  XLSX.utils.sheet_add_aoa(ws, [["", "الإجمالي صادر", { f: `SUMIF(B2:B${n - 1},"صادر",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي وارد", { f: `SUMIF(B2:B${n - 1},"وارد",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي تحويلات", { f: `SUMIF(B2:B${n - 1},"تحويل",C2:C${n - 1})`, z: "#,##0.00" }]], { origin: "A" + (n + 1) });
   const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
   XLSX.utils.book_append_sheet(wb, ws, "التحويلات");
   const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });

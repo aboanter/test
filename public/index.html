@@ -97,7 +97,7 @@ header h1{font-size:16px;font-weight:700;margin:0;color:var(--muted);white-space
 .f input[type=date]{-webkit-appearance:none;appearance:none;max-width:100%;width:100%;direction:ltr;unicode-bidi:isolate;text-align:left;display:block}
 .f input[type=date]::-webkit-date-and-time-value{direction:ltr;unicode-bidi:isolate}
 .f input[type=date]::-webkit-date-and-time-value{text-align:left}
-.f input.missing{border-color:var(--warn);background:var(--warn-soft)}
+.f .missing{border-color:var(--warn);background:var(--warn-soft)}
 .num{font-variant-numeric:tabular-nums;direction:ltr;text-align:right}
 .engine{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700;color:var(--muted);cursor:pointer}
 .engine.ai{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
@@ -129,6 +129,9 @@ tbody tr:hover{background:var(--surface-2)}
 .note{color:var(--muted);font-size:13px;max-width:40ch}
 .pill{display:inline-block;font-size:11px;font-weight:800;border-radius:999px;padding:1px 8px}
 .pill.out{background:color-mix(in srgb,var(--out) 15%,transparent);color:var(--out)}
+.amt.transfer{color:var(--accent)}
+.pill.transfer{background:var(--accent-soft);color:var(--accent)}
+.pill.acc{background:var(--surface-2);color:var(--muted);font-weight:700}
 .pill.cc{background:color-mix(in srgb,var(--brand-orange) 18%,transparent);color:var(--warn)}
 .pill.in{background:color-mix(in srgb,var(--in) 15%,transparent);color:var(--in)}
 .clip svg{width:18px;height:18px;stroke:var(--muted);fill:none;stroke-width:1.8}
@@ -244,7 +247,7 @@ tbody tr:hover{background:var(--surface-2)}
         </div>
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطرف</th><th>المرجع</th><th>الوصف</th><th></th></tr></thead>
+            <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطرف</th><th>الحساب</th><th>المرجع</th><th>الوصف</th><th></th></tr></thead>
             <tbody id="tbody"></tbody>
           </table>
         </div>
