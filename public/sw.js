@@ -1,4 +1,4 @@
-const VERSION = "qt-v9";
+const VERSION = "qt-v10";
 const SHELL = [
   "./", "index.html", "app.js", "extract.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",

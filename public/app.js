@@ -138,10 +138,26 @@ async function pdfText(pdf) {
   }
   return out.join("\n");
 }
-const isPdfFile = f => f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
+/* Detect the real type from the file's first bytes — WhatsApp often hands files over with no / wrong type */
+async function sniff(f) {
+  let h = new Uint8Array(0);
+  try { h = new Uint8Array(await f.slice(0, 32).arrayBuffer()); } catch {}
+  const s = String.fromCharCode(...h);
+  if (s.startsWith("%PDF")) return "application/pdf";
+  if (h[0] === 0xFF && h[1] === 0xD8) return "image/jpeg";
+  if (s.startsWith("\x89PNG")) return "image/png";
+  if (s.startsWith("GIF8")) return "image/gif";
+  if (s.startsWith("RIFF") && s.slice(8, 12) === "WEBP") return "image/webp";
+  if (s.slice(4, 8) === "ftyp" && /heic|heix|hevc|mif1|msf1|avif/.test(s.slice(8, 32))) return "image/heic";
+  if (/\.pdf$/i.test(f.name || "")) return "application/pdf";
+  if (/^image\//.test(f.type || "")) return f.type;
+  return "";
+}
 async function addFile(f, name) {
-  const pdf = isPdfFile(f);
-  if (!pdf && !/^image\//.test(f.type || "")) { toast("نوع الملف غير مدعوم (صور أو PDF فقط)"); return; }
+  const real = await sniff(f);
+  const pdf = real === "application/pdf";
+  if (!pdf && !/^image\//.test(real)) { toast("نوع الملف غير مدعوم (صور أو PDF فقط)"); return; }
+  if (f.type !== real) f = new File([f], name || f.name || (pdf ? "document.pdf" : "image"), { type: real });
   setStatus("تجهيز المرفق…");
   try {
     let stored, thumb;
@@ -198,8 +214,8 @@ $("pasteBtn").onclick = async () => {
   try {
     const items = await navigator.clipboard.read(); let n = 0;
     for (const it of items) {
-      const t = it.types.find(x => x === "application/pdf" || x.startsWith("image/"));
-      if (t) { const b = await it.getType(t); await addFile(new File([b], t === "application/pdf" ? "document.pdf" : "image." + (t.split("/")[1] || "png"), { type: t })); n++; }
+      const t = it.types.find(x => x === "application/pdf" || x.startsWith("image/")) || it.types.find(x => !/^text\//.test(x));
+      if (t) { const b = await it.getType(t); await addFile(new File([b], /pdf/i.test(t) ? "document.pdf" : "whatsapp-" + Date.now(), { type: b.type || "" })); n++; }
       else if (it.types.includes("text/plain")) {
         const s = (await (await it.getType("text/plain")).text()).trim();
         if (s) { const ta = $("voiceText"); ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + s; ta.dispatchEvent(new Event("input")); n++; }
@@ -383,6 +399,7 @@ $("micBtn").onclick = () => {
   else { $("voiceText").focus(); toast("استخدم مايك الكيبورد"); }
 };
 function refreshMic() { $("micBtn").hidden = false; }
+refreshMic();
 /* compressed voice clip (AAC/Opus ~24 kbps) for "البيان" */
 let clipRec = null, clipStream = null, clipForm = null;
 async function toggleClip(p, btn) {
