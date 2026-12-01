@@ -741,7 +741,7 @@ function refreshMonths() {
   const ms = [...new Set(records.map(monthOf).filter(Boolean))].sort().reverse();
   sel.replaceChildren(new Option("كل الشهور", ""));
   for (const m of ms) sel.append(new Option(monthLabel(m), m));
-  if (!monthsInit && ms.includes(todayISO().slice(0, 7))) { sel.value = todayISO().slice(0, 7); monthsInit = true; }
+  if (!monthsInit) { const saved = ls.get("monthFilter", ""); sel.value = ms.includes(saved) ? saved : ""; monthsInit = true; }
   else sel.value = ms.includes(cur) ? cur : "";
 }
 const clipSVG = '<svg viewBox="0 0 24 24"><path d="M21 11.5 12.6 20a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15.6 7"/></svg>';
@@ -779,7 +779,7 @@ function render() {
     cards.append(c);
   }
 }
-$("q").oninput = render; $("monthSel").onchange = render;
+$("q").oninput = render; $("monthSel").onchange = () => { ls.set("monthFilter", $("monthSel").value); render(); };
 
 /* ---------------- sheets ---------------- */
 function openSheet(title) {
