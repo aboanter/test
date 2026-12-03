@@ -1,8 +1,8 @@
-const VERSION = "qt-v14";
+const VERSION = "qt-v15";
 const SHELL = [
   "./", "index.html", "app.js", "extract.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
-  "vendor/pdfjs/pdf.min.js", "vendor/pdfjs/pdf.worker.min.js", "vendor/xlsx/xlsx.full.min.js",
+  "vendor/pdfjs/pdf.min.js", "vendor/pdfjs/pdf.worker.min.js", "vendor/xlsx/xlsx.full.min.js", "vendor/jszip/jszip.min.js",
   "vendor/tesseract/tesseract.min.js", "vendor/tesseract/worker.min.js"
 ];
 self.addEventListener("install", e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

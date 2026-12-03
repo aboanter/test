@@ -198,7 +198,7 @@ tbody tr:hover{background:var(--surface-2)}
       <button id="backupBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>حفظ نسخة احتياطية</button>
       <button id="restoreBtn"><svg viewBox="0 0 24 24"><path d="M12 21V9m0 0-4 4m4-4 4 4M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2"/></svg>استرجاع نسخة</button>
     </div>
-    <input type="file" id="restoreIn" accept="application/json,.json" hidden>
+    <input type="file" id="restoreIn" accept=".zip,application/zip,application/x-zip-compressed,application/json,.json" hidden>
   </header>
 
   <div class="grid">
@@ -275,6 +275,7 @@ tbody tr:hover{background:var(--surface-2)}
 </div>
 <script src="vendor/pdfjs/pdf.min.js" defer></script>
 <script src="vendor/xlsx/xlsx.full.min.js" defer></script>
+<script src="vendor/jszip/jszip.min.js" defer></script>
 <script src="vendor/tesseract/tesseract.min.js" defer></script>
 <script src="extract.js" defer></script>
 <script src="app.js" defer></script>

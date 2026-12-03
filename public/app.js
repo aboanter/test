@@ -906,48 +906,103 @@ async function shareOrDownload(blob, filename) {
   const url = URL.createObjectURL(blob); const a = el("a"); a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
-$("exportBtn").onclick = async () => {
-  const rows = filtered(); if (!rows.length) { toast("لا توجد بيانات للتصدير"); return; }
-  const head = ["التاريخ", "النوع", "المبلغ", "العملة", "من", "إلى", "مركز التكلفة", "المرجع", "الوصف", "البيان"];
-  const body = rows.map(r0 => { const r = legacy({ ...r0 }), t = TYPES[r.direction] ? r.direction : "out";
-    const from = t === "in" ? r.counterparty : accName(r.from_account), to = t === "out" ? r.counterparty : accName(r.to_account);
-    return [r.date, TYPES[t], Number(r.amount) || 0, r.currency, from || "", to || "", r.cost_center || "", r.reference || "", r.note || "", r.bayan || ""]; });
+function recFromTo(r0) {
+  const r = legacy({ ...r0 }), t = TYPES[r.direction] ? r.direction : "out";
+  return { r, t, from: (t === "in" ? r.counterparty : accName(r.from_account)) || "", to: (t === "out" ? r.counterparty : accName(r.to_account)) || "" };
+}
+function xlsxBuffer(rows, folders) {
+  const head = ["التاريخ", "النوع", "المبلغ", "العملة", "من", "إلى", "مركز التكلفة", "المرجع", "الوصف", "البيان"].concat(folders ? ["المجلد"] : []);
+  const body = rows.map(r0 => { const { r, t, from, to } = recFromTo(r0);
+    return [r.date, TYPES[t], Number(r.amount) || 0, r.currency, from, to, r.cost_center || "", r.reference || "", r.note || "", r.bayan || ""].concat(folders ? [folders.get(r0.id) || ""] : []); });
   const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
-  ws["!cols"] = [12, 8, 14, 8, 26, 26, 12, 22, 50, 50].map(w => ({ wch: w }));
+  ws["!cols"] = [12, 8, 14, 8, 26, 26, 12, 22, 50, 50, 40].map(w => ({ wch: w }));
   for (let i = 2; i <= body.length + 1; i++) if (ws["C" + i]) ws["C" + i].z = "#,##0.00";
   const n = body.length + 2;
   XLSX.utils.sheet_add_aoa(ws, [["", "الإجمالي صادر", { f: `SUMIF(B2:B${n - 1},"صادر",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي وارد", { f: `SUMIF(B2:B${n - 1},"وارد",C2:C${n - 1})`, z: "#,##0.00" }], ["", "الإجمالي تحويلات", { f: `SUMIF(B2:B${n - 1},"تحويل",C2:C${n - 1})`, z: "#,##0.00" }]], { origin: "A" + (n + 1) });
   const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
   XLSX.utils.book_append_sheet(wb, ws, "التحويلات");
-  const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  return XLSX.write(wb, { bookType: "xlsx", type: "array" });
+}
+$("exportBtn").onclick = async () => {
+  const rows = filtered(); if (!rows.length) { toast("لا توجد بيانات للتصدير"); return; }
+  const buf = xlsxBuffer(rows);
   await shareOrDownload(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `transfers-${$("monthSel").value || "all"}.xlsx`);
 };
+/* Full backup: one ZIP with an Excel sheet, a readable folder per operation (attachments, voice notes, details),
+   and backup.json that the app restores from. */
+const safeName = s => String(s || "").replace(/[\\/:*?"<>|\n\r\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 50);
+const extOf = (type, kind) => /pdf/.test(type) || kind === "pdf" ? ".pdf" : /png/.test(type) ? ".png" : /webp/.test(type) ? ".webp" : /gif/.test(type) ? ".gif"
+  : /^image/.test(type) || kind === "image" ? ".jpg" : /webm/.test(type) ? ".webm" : /ogg/.test(type) ? ".ogg" : /wav/.test(type) ? ".wav" : /audio|mp4|aac/.test(type) ? ".m4a" : ".bin";
 $("backupBtn").onclick = async () => {
-  $("menu").hidden = true; toast("تجهيز النسخة…");
-  const out = { app: "qimam-transfers", version: 1, exportedAt: new Date().toISOString(), records: [] };
-  for (const r of records) {
-    const x = { ...r };
-    x.files = [];
-    for (const k of fileKeys(r)) { const b = await DB.getFile(k).catch(() => null); if (b) x.files.push({ key: k, type: b.type, data: await blobToB64(b) }); }
-    out.records.push(x);
-  }
-  await shareOrDownload(new Blob([JSON.stringify(out)], { type: "application/json" }), `transfers-backup-${todayISO()}.json`);
-  ls.set("lastBackup", String(Date.now())); checkBackup();
+  $("menu").hidden = true;
+  if (!records.length) { toast("لا توجد سجلات"); return; }
+  if (!window.JSZip) { toast("تعذّر تحميل أداة الضغط، أعد فتح التطبيق"); return; }
+  const btn = $("moreBtn"); btn.disabled = true;
+  try {
+    const zip = new JSZip(), out = { app: "qimam-transfers", version: 2, exportedAt: new Date().toISOString(), records: [] };
+    const used = new Set(), folders = new Map(); let nFiles = 0, i = 0;
+    for (const r of sorted()) {
+      i++; setStatus(`تجهيز النسخة… ${i}/${records.length}`);
+      const { t, from, to } = recFromTo(r);
+      let folder = safeName(`${r.date || ""} ${TYPES[t]} ${fmt(r.amount)} ${t === "transfer" ? accShort(r.from_account) + " إلى " + accShort(r.to_account) : (t === "in" ? from : to)}`) || r.id;
+      let f0 = folder, k = 2; while (used.has(folder)) folder = `${f0} (${k++})`; used.add(folder); folders.set(r.id, folder);
+      const x = { ...r, files: [] }, names = new Set();
+      const put = async (key, base) => {
+        const b = await DB.getFile(key).catch(() => null); if (!b) return;
+        let nm = safeName(base) || "file", n = 2; const ext = extOf(b.type);
+        let name = nm.replace(/\.[a-z0-9]{2,4}$/i, "") + ext; while (names.has(name)) name = `${nm} (${n++})${ext}`; names.add(name);
+        const path = `السجلات/${folder}/${name}`;
+        zip.file(path, b, { compression: "STORE", binary: true }); x.files.push({ key, path, type: b.type }); nFiles++;
+      };
+      for (const [j, at] of attList(r).entries()) await put(at.key, at.name || `مرفق-${j + 1}`);
+      for (const [j, v] of (r.voices || []).entries()) await put(v.key, `ملاحظة-صوتية-${j + 1}`);
+      if (r.audio?.key) await put(r.audio.key, "البيان-صوت");
+      const lines = [["التاريخ", r.date], ["النوع", TYPES[t]], ["المبلغ", `${fmt(r.amount)} ${r.currency || ""}`], ["من", from], ["إلى", to],
+        ["مركز التكلفة", r.cost_center], ["المرجع", r.reference], ["الوصف", r.note], ["البيان", r.bayan], ["النص الأصلي", r.raw]]
+        .filter(([, v]) => v).map(([k2, v]) => `${k2}: ${v}`).join("\n");
+      zip.file(`السجلات/${folder}/التفاصيل.txt`, "﻿" + lines);
+      out.records.push(x);
+    }
+    zip.file("التحويلات.xlsx", xlsxBuffer(sorted(), folders));
+    zip.file("backup.json", JSON.stringify(out), { compression: "DEFLATE" });
+    setStatus("ضغط الملف…");
+    const blob = await zip.generateAsync({ type: "blob", mimeType: "application/zip" }, m => progress(m.percent / 100));
+    progress(null); setStatus("");
+    await shareOrDownload(blob, `qimam-transfers-backup-${todayISO()}.zip`);
+    ls.set("lastBackup", String(Date.now())); checkBackup();
+    toast(`النسخة جاهزة: ${records.length} عملية، ${nFiles} ملف (${(blob.size / 1048576).toFixed(1)} ميجا)`, 4000);
+  } catch (e) { console.error(e); setStatus("تعذّر تجهيز النسخة الاحتياطية.", true); progress(null); }
+  finally { btn.disabled = false; }
 };
 $("restoreBtn").onclick = () => { $("menu").hidden = true; $("restoreIn").click(); };
 $("restoreIn").onchange = async e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   try {
-    const j = JSON.parse(await f.text()); if (j.app !== "qimam-transfers" || !Array.isArray(j.records)) throw 0;
-    let n = 0;
+    const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+    const isZip = head[0] === 0x50 && head[1] === 0x4B;
+    let j, zip = null;
+    if (isZip) {
+      if (!window.JSZip) throw 0;
+      setStatus("فتح النسخة…"); zip = await JSZip.loadAsync(f);
+      const bj = zip.file("backup.json"); if (!bj) throw 0;
+      j = JSON.parse(await bj.async("string"));
+    } else j = JSON.parse(await f.text());
+    if (j.app !== "qimam-transfers" || !Array.isArray(j.records)) throw 0;
+    let n = 0, nf = 0;
     for (const x of j.records) {
       if (!x.id) continue; const { file, files, ...r } = x;
+      setStatus(`استرجاع… ${n + 1}/${j.records.length}`);
       if (file?.data) await DB.putFile(r.id, b64ToBlob(file.data, file.type || "application/octet-stream"));
-      for (const f of files || []) if (f?.key && f.data) await DB.putFile(f.key, b64ToBlob(f.data, f.type || "application/octet-stream"));
+      for (const fl of files || []) {
+        if (!fl?.key) continue;
+        if (fl.data) { await DB.putFile(fl.key, b64ToBlob(fl.data, fl.type || "application/octet-stream")); nf++; }
+        else if (zip && fl.path && zip.file(fl.path)) { const b = await zip.file(fl.path).async("blob"); await DB.putFile(fl.key, new Blob([b], { type: fl.type || "application/octet-stream" })); nf++; }
+      }
       await DB.put(r); n++;
     }
-    records = await DB.all(); refreshMonths(); render(); toast(`تم استرجاع ${n} عملية`);
-  } catch { toast("الملف غير صالح"); }
+    setStatus("");
+    records = await DB.all(); refreshMonths(); render(); toast(`تم استرجاع ${n} عملية و ${nf} ملف`, 3500);
+  } catch (err) { console.error(err); setStatus(""); toast("الملف غير صالح"); }
 };
 
 /* ---------------- AI button in header ---------------- */
