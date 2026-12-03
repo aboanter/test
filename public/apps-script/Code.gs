@@ -3,7 +3,7 @@
  * Google Apps Script backend: stores every operation as a row in this Google Sheet
  * and its attachments / voice notes in Google Drive.
  *
- * Setup (once): Extensions → Apps Script → paste this file → Deploy → New deployment →
+ * Setup (once): open script.new (or Extensions → Apps Script in a Sheet) → paste this file → Deploy → New deployment →
  * Web app → Execute as: Me → Who has access: Anyone → Deploy → open the Web app URL once
  * to see your private sync link (shown one time only).
  */
@@ -13,6 +13,16 @@ const HEAD = ["id", "التاريخ", "النوع", "المبلغ", "العمل�
 const TYPES = { in: "وارد", out: "صادر", transfer: "تحويل" };
 const ACC = { rajhi_co_old: "الراجحي – الشركة (القديم)", rajhi_co_new: "الراجحي – الشركة (الجديد)", rajhi_personal: "الراجحي – شخصي", ahli_personal: "الأهلي – شخصي", cash_khaled: "صندوق خالد" };
 
+/** The spreadsheet: the one this script is attached to, or one it creates in your Drive (when made from script.new). */
+function ss_() {
+  try { const a = SpreadsheetApp.getActive(); if (a) return a; } catch (e) {}
+  const p = PropertiesService.getScriptProperties();
+  const id = p.getProperty("SHEET_ID");
+  if (id) { try { return SpreadsheetApp.openById(id); } catch (e) {} }
+  const ss = SpreadsheetApp.create("سجل التحويلات");
+  p.setProperty("SHEET_ID", ss.getId());
+  return ss;
+}
 function token_() {
   const p = PropertiesService.getScriptProperties();
   let t = p.getProperty("TOKEN");
@@ -46,7 +56,7 @@ function doGet(e) {
   }
   if (k !== token_()) return json_({ ok: false, error: "auth" });
   const action = e.parameter.action || "ping";
-  if (action === "list") return json_({ ok: true, records: list_(), sheetUrl: SpreadsheetApp.getActive().getUrl() });
+  if (action === "list") return json_({ ok: true, records: list_(), sheetUrl: ss_().getUrl() });
   return json_({ ok: true });
 }
 
@@ -66,7 +76,7 @@ function doPost(e) {
 }
 
 function sheet_() {
-  const ss = SpreadsheetApp.getActive();
+  const ss = ss_();
   let sh = ss.getSheetByName(SHEET_NAME);
   if (!sh) {
     sh = ss.insertSheet(SHEET_NAME, 0);
