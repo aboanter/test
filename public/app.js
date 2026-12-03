@@ -710,7 +710,7 @@ $("saveBtn").onclick = async () => {
     for (const [n, v] of voices.r_.entries()) { const key = `${id}:voice${n}`; await DB.putFile(key, v.blob); vs.push({ key, type: v.type, secs: v.secs }); }
     const rec = { id, ...d, raw: draft?.raw || "", mismatch: draft?.mismatch || "", engine: draft?.engine || "local", attachments: atts, audio, voices: vs, createdAt: Date.now() };
     await DB.put(rec);
-    records.push(rec); refreshMonths(); render();
+    records.push(rec); refreshMonths(); render(); syncEnqueue("upsert", id);
     $("review").hidden = true; draft = null; clips.r_ = null; voices.r_ = []; pendingVoices = []; renderPendingVoices(); $("clearBtn").onclick();
     toast("تم الحفظ");
   } catch (e) { console.error(e); toast("تعذّر الحفظ"); }
@@ -850,14 +850,14 @@ async function openRecord(r) {
       for (const [n, it] of staged.entries()) { const key = `${r.id}:a${Date.now()}_${n}`; await DB.putFile(key, it.blob); r.attachments.push({ key, kind: it.kind, name: it.name, type: it.type }); }
       for (const v of voices.e_) if (v.removed && v.key) await DB.delFile(v.key).catch(() => {});
       r.voices = voices.e_.filter(v => !v.removed && v.key).map(v => ({ key: v.key, type: v.type, secs: v.secs }));
-      await DB.put(r); refreshMonths(); render(); toast("تم التعديل"); s.close();
+      await DB.put(r); refreshMonths(); render(); syncEnqueue("upsert", r.id); toast("تم التعديل"); s.close();
     }
     catch { toast("تعذّر التعديل"); save.disabled = false; }
   };
   let armed = false;
   del.onclick = async () => {
     if (!armed) { armed = true; del.textContent = "اضغط مرة ثانية للتأكيد"; setTimeout(() => { armed = false; del.textContent = "حذف"; }, 3500); return; }
-    try { await DB.del(r.id); for (const k of fileKeys(r)) await DB.delFile(k).catch(() => {}); records = records.filter(x => x.id !== r.id); refreshMonths(); render(); toast("تم الحذف"); s.close(); }
+    try { await DB.del(r.id); for (const k of fileKeys(r)) await DB.delFile(k).catch(() => {}); records = records.filter(x => x.id !== r.id); refreshMonths(); render(); syncEnqueue("delete", r.id); toast("تم الحذف"); s.close(); }
     catch { toast("تعذّر الحذف"); }
   };
 }
@@ -1002,6 +1002,8 @@ $("restoreIn").onchange = async e => {
     }
     setStatus("");
     records = await DB.all(); refreshMonths(); render(); toast(`تم استرجاع ${n} عملية و ${nf} ملف`, 3500);
+    if (syncLink()) for (const r of records) syncEnqueue("upsert", r.id, true);
+    syncRun();
   } catch (err) { console.error(err); setStatus(""); toast("الملف غير صالح"); }
 };
 
@@ -1022,7 +1024,103 @@ function checkBackup() {
   if (due && ls.get("backupNag", "") !== todayISO()) { ls.set("backupNag", todayISO()); setTimeout(() => toast("مر أسبوع بدون نسخة احتياطية — من ⋮ ← حفظ نسخة احتياطية", 4500), 1200); }
 }
 
+/* ---------------- Google Sheets sync ----------------
+   Each saved / edited / deleted operation is queued, then pushed to the user's own
+   Google Apps Script (Sheet + Drive). Files are uploaded once; later edits send only new files. */
+const syncLink = () => ls.get("syncLink", "").trim();
+function syncParts() {
+  try { const u = new URL(syncLink()); const key = u.searchParams.get("key"); u.search = ""; return key ? { url: u.toString(), key } : null; } catch { return null; }
+}
+const syncQ = () => { try { return JSON.parse(ls.get("syncQueue", "[]")) || []; } catch { return []; } };
+const syncQSet = q => ls.set("syncQueue", JSON.stringify(q));
+function syncEnqueue(op, id, noRun) {
+  if (!syncLink()) return;
+  const q = syncQ().filter(x => x.id !== id); q.push({ op, id }); syncQSet(q);
+  syncShow(); if (!noRun) syncRun();
+}
+let syncBusy = false, syncErr = "";
+function syncShow() {
+  const elx = $("syncState"); if (!elx) return;
+  if (!syncLink()) { elx.hidden = true; return; }
+  const n = syncQ().length; elx.hidden = false;
+  elx.className = "sync " + (syncErr ? "err" : n ? "wait" : "ok");
+  elx.textContent = syncErr ? "☁︎ تعذّرت المزامنة" : n ? `☁︎ ${syncBusy ? "جارٍ المزامنة" : "بانتظار المزامنة"} (${n})` : "☁︎ متزامن";
+  elx.title = syncErr || (n ? "سيتم الرفع عند توفر الإنترنت" : "كل العمليات محفوظة في Google Sheets");
+}
+async function syncPost(body) {
+  const p = syncParts(); if (!p) throw new Error("no_link");
+  const res = await fetch(p.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ ...body, key: p.key }) });
+  const j = await res.json().catch(() => ({ ok: false, error: "bad_response" }));
+  if (!j.ok) throw new Error(j.error || "failed");
+  return j;
+}
+async function syncRun() {
+  if (syncBusy || !syncLink() || !navigator.onLine) { syncShow(); return; }
+  syncBusy = true; syncErr = ""; syncShow();
+  try {
+    let q = syncQ();
+    while (q.length) {
+      const job = q[0];
+      if (job.op === "delete") await syncPost({ action: "delete", id: job.id });
+      else {
+        const r = records.find(x => x.id === job.id);
+        if (r) {
+          const known = r.sync?.files || {}, keep = fileKeys(r), files = [];
+          const meta = {};
+          for (const at of attList(r)) meta[at.key] = { name: at.name, kind: at.kind };
+          (r.voices || []).forEach((v, i) => meta[v.key] = { name: `ملاحظة-صوتية-${i + 1}`, kind: "voice" });
+          if (r.audio?.key) meta[r.audio.key] = { name: "البيان-صوت", kind: "audio" };
+          for (const k of keep) {
+            if (known[k]) continue;
+            const b = await DB.getFile(k).catch(() => null); if (!b) continue;
+            const m = meta[k] || {}, ext = extOf(b.type, m.kind);
+            files.push({ key: k, name: (safeName(m.name) || "file").replace(/\.[a-z0-9]{2,4}$/i, "") + ext, type: b.type, kind: m.kind || "", data: await blobToB64(b) });
+          }
+          const { sync, ...plain } = r;
+          const res = await syncPost({ action: "upsert", record: plain, files, keep });
+          r.sync = { at: Date.now(), files: res.files || {} };
+          await DB.put(r);
+        }
+      }
+      q = syncQ().filter(x => !(x.id === job.id && x.op === job.op)); syncQSet(q); syncShow();
+    }
+  } catch (e) {
+    console.warn("sync", e);
+    syncErr = e.message === "auth" ? "رابط المزامنة غير صحيح" : navigator.onLine ? "تعذّر الاتصال بـ Google، سنعيد المحاولة" : "";
+  } finally { syncBusy = false; syncShow(); }
+}
+function openSyncSettings() {
+  const s = openSheet("المزامنة مع Google Sheets");
+  const f = el("div", "fields");
+  f.innerHTML = `<div class="f wide"><label for="s_link">رابط المزامنة</label><textarea id="s_link" class="num" rows="3" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec?key=…"></textarea></div>`;
+  s.body.append(f); $("s_link").value = syncLink();
+  const steps = el("ol", "status"); steps.style.paddingInlineStart = "20px"; steps.style.margin = "0";
+  for (const t of ["الرابط يطلع لك مرة واحدة بعد إعداد لوحة البيانات على الكمبيوتر.", "أرسله لنفسك على الواتساب، وانسخه والصقه هنا.", "بعد الحفظ تنرفع كل العمليات والمرفقات تلقائيًا."]) steps.append(el("li", null, t));
+  s.body.append(steps);
+  const out = el("div", "status"); out.hidden = true; s.body.append(out);
+  const row = el("div", "row"); const save = el("button", "primary"); save.append(el("span", null, "حفظ ومزامنة الكل"));
+  const off = el("button", "ghost danger", "إيقاف"); row.append(save, off); s.body.append(row);
+  save.onclick = async () => {
+    const v = $("s_link").value.trim().replace(/\s+/g, "");
+    out.hidden = false; out.classList.remove("err");
+    if (!/^https:\/\/script\.google(usercontent)?\.com\/.+key=/.test(v)) { out.classList.add("err"); out.textContent = "الرابط غير صحيح. لازم يبدأ بـ https://script.google.com وفيه key="; return; }
+    ls.set("syncLink", v); save.disabled = true; out.textContent = "اختبار الاتصال…";
+    try {
+      await syncPost({ action: "ping" });
+      for (const r of records) syncEnqueue("upsert", r.id, true);
+      out.textContent = `✓ متصل. جارٍ رفع ${records.length} عملية…`; syncRun(); setTimeout(s.close, 900);
+    } catch (e) { out.classList.add("err"); out.textContent = e.message === "auth" ? "الرابط صحيح الشكل لكن المفتاح غير مطابق." : "تعذّر الاتصال: " + e.message; }
+    finally { save.disabled = false; }
+  };
+  off.onclick = () => { ls.del("syncLink"); syncQSet([]); syncShow(); toast("أُوقفت المزامنة"); s.close(); };
+}
+$("syncBtn").onclick = () => { $("menu").hidden = true; openSyncSettings(); };
+$("syncState").onclick = () => { syncErr = ""; syncRun(); };
+syncShow();
+
 /* ---------------- boot ---------------- */
-DB.all().then(rs => { records = rs || []; refreshMonths(); render(); checkBackup(); }).catch(() => render());
+DB.all().then(rs => { records = rs || []; refreshMonths(); render(); checkBackup(); syncRun(); }).catch(() => render());
+addEventListener("online", () => syncRun());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncRun(); });
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
 })();

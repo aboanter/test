@@ -128,9 +128,11 @@ header h1{font-size:16px;font-weight:700;margin:0;color:var(--muted);white-space
 .sum small{display:flex;align-items:center;gap:6px;color:var(--hero-muted);font-size:13px;font-weight:500}
 .sum small i{width:8px;height:8px;border-radius:2px;display:inline-block}
 .sum b{display:block;font-size:24px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:0}
+.sync{background:rgba(255,255,255,.1);border:0;color:inherit;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700;cursor:pointer}
+.sync.ok{color:#9fe3d4}.sync.wait{color:#f6c56a}.sync.err{color:#ffb4a8}
 .sum .cnt{text-align:center;background:rgba(255,255,255,.08);border-radius:12px;padding:6px 12px;align-self:center}
 .sum .cnt b{font-size:20px}
-.sum .period{grid-column:1/-1;font-size:13px;color:var(--hero-muted);position:relative;z-index:1}
+.sum .period{display:flex;justify-content:space-between;align-items:center;gap:8px;grid-column:1/-1;font-size:13px;color:var(--hero-muted);position:relative;z-index:1}
 .listhead{display:flex;gap:8px;padding:10px;border-bottom:1px solid var(--line);align-items:center}
 .search{flex:1;min-width:0;min-height:40px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);padding:6px 12px;font-size:16px}
 .month{min-height:40px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);padding:0 8px;max-width:45%}
@@ -196,6 +198,7 @@ tbody tr:hover{background:var(--surface-2)}
     </button>
     <div class="menu" id="menu" hidden>
       <button id="backupBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>حفظ نسخة احتياطية</button>
+      <button id="syncBtn"><svg viewBox="0 0 24 24"><path d="M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19.5 10 4 4 0 0 1 18 18z"/></svg>المزامنة مع Google Sheets</button>
       <button id="restoreBtn"><svg viewBox="0 0 24 24"><path d="M12 21V9m0 0-4 4m4-4 4 4M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2"/></svg>استرجاع نسخة</button>
     </div>
     <input type="file" id="restoreIn" accept=".zip,application/zip,application/x-zip-compressed,application/json,.json" hidden>
@@ -249,7 +252,7 @@ tbody tr:hover{background:var(--surface-2)}
 
     <div class="col">
       <div class="sum" aria-label="ملخص">
-        <div class="period" id="sPeriod">كل الشهور</div>
+        <div class="period"><span id="sPeriod">كل الشهور</span><button class="sync" id="syncState" type="button" hidden></button></div>
         <div class="k"><small><i style="background:#f2a31c"></i>صادر</small><b id="sOut">0</b></div>
         <div class="k"><small><i style="background:#3cc3c8"></i>وارد</small><b id="sIn">0</b></div>
         <div class="k cnt"><small>عمليات</small><b id="sCount">0</b></div>

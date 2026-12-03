@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>لوحة التحويلات</title>
+<link rel="icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap">
+<style>
+/* Layout: header → sticky filter bar → KPI strip → 2×2 chart grid → grouped, sortable ledger table; details in a side drawer */
+:root{
+  --brand-teal:#08a1a7; --brand-orange:#f2a31c; --brand-deep:#0b4c52;
+  --bg:#f4f8f8; --surface:#ffffff; --surface-2:#eef4f4; --line:#d5e3e4; --line-strong:#7f9a9c;
+  --fg:#0e2326; --muted:#4a5f62; --accent:#067a80; --accent-fg:#ffffff; --accent-soft:#e8f6f6; --focus:#f2a31c; --logo-ink:#08a1a7;
+  --c-in:#08a1a7; --c-out:#e0901a; --c-tr:#7a6cc4; --grid:#e3ecec;
+  --pos:#067a80; --neg:#9a5b00;
+  --shadow:0 1px 2px rgba(14,35,38,.08); --shadow-md:0 8px 24px rgba(11,76,82,.10);
+  --font:"Tajawal",Tahoma,system-ui,sans-serif; --r:16px; --rb:10px; color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0b1b1d; --surface:#12292c; --surface-2:#173236; --line:#24403f; --line-strong:#5d7c7e;
+  --fg:#eaf4f4; --muted:#9db5b7; --accent:#3cc3c8; --accent-fg:#062528; --accent-soft:#0f3236; --logo-ink:#ffffff;
+  --c-in:#17a0a5; --c-out:#d28a18; --c-tr:#8678de; --grid:#1f3a3d; --pos:#3cc3c8; --neg:#f2a31c;
+  --shadow:0 1px 2px rgba(0,0,0,.4); --shadow-md:0 8px 24px rgba(0,0,0,.35); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0b1b1d; --surface:#12292c; --surface-2:#173236; --line:#24403f; --line-strong:#5d7c7e;
+  --fg:#eaf4f4; --muted:#9db5b7; --accent:#3cc3c8; --accent-fg:#062528; --accent-soft:#0f3236; --logo-ink:#ffffff;
+  --c-in:#17a0a5; --c-out:#d28a18; --c-tr:#8678de; --grid:#1f3a3d; --pos:#3cc3c8; --neg:#f2a31c;
+  --shadow:0 1px 2px rgba(0,0,0,.4); --shadow-md:0 8px 24px rgba(0,0,0,.35); color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg)}
+body{color:var(--fg);font-family:var(--font);font-size:15px;line-height:1.5;padding-bottom:40px}
+[hidden]{display:none!important}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+.wrap{max-width:1440px;margin:0 auto;padding-left:max(20px,env(safe-area-inset-left,0px));padding-right:max(20px,env(safe-area-inset-right,0px))}
+/* header */
+.top{display:flex;align-items:center;gap:10px;padding-block:16px;flex-wrap:wrap}
+@media (max-width:600px){header.top h1{flex:1 1 100%;order:3}header.top .logo{width:100px;margin-inline-end:auto}}
+.logo{width:120px;height:auto;color:var(--logo-ink);flex:none}
+.top h1{margin:0;font-size:20px;font-weight:800;flex:1;min-width:0}
+.top h1 small{display:block;font-size:12px;font-weight:500;color:var(--muted)}
+.icon-btn{width:40px;height:40px;border-radius:var(--rb);border:1px solid var(--line);background:var(--surface);display:grid;place-items:center;cursor:pointer;color:var(--fg);flex:none}
+.icon-btn:hover{background:var(--surface-2)}
+.icon-btn svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.icon-btn.spin svg{animation:sp .9s linear infinite}
+@keyframes sp{to{transform:rotate(-360deg)}}
+/* filters */
+.filters{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);padding-block:10px;border-bottom:1px solid var(--line)}
+.frow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{max-width:100%;overflow-x:auto;display:inline-flex;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:3px;gap:2px}
+.seg button{border:0;background:none;padding:6px 12px;border-radius:9px;cursor:pointer;font-weight:700;font-size:14px;color:var(--muted);white-space:nowrap}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-fg)}
+.seg button .dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-inline-end:6px;vertical-align:middle}
+.ctl{min-height:40px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);padding:0 10px}
+.ctl.search{flex:1;min-width:160px;max-width:100%}
+.ctl{max-width:100%}
+.dates{display:inline-flex;align-items:center;gap:6px;max-width:100%}
+.dates input{min-width:0;width:150px}
+.dates input{direction:ltr}
+.link-btn{border:0;background:none;color:var(--accent);font-weight:700;cursor:pointer;padding:6px}
+/* KPIs */
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:16px}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;min-width:0;box-shadow:var(--shadow)}
+.kpi.hero{background:var(--brand-deep);border-color:var(--brand-deep);color:#fff}
+.kpi small{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;font-weight:700}
+.kpi.hero small{color:#a9cfd1}
+.kpi small i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.kpi b{display:block;font-size:26px;font-weight:800;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi b span{font-size:14px;font-weight:500;opacity:.7;margin-inline-start:4px}
+.kpi .delta{font-size:12.5px;color:var(--muted);margin-top:2px}
+.kpi.hero .delta{color:#a9cfd1}
+@media (max-width:1100px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* charts */
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+@media (max-width:900px){.charts{grid-template-columns:1fr}}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);min-width:0}
+.chart{padding:14px 16px 10px;position:relative}
+.chart h3{margin:0 0 4px;font-size:15px;font-weight:700}
+.chart .legend{display:flex;gap:14px;font-size:12.5px;color:var(--muted);margin-bottom:4px;flex-wrap:wrap}
+.chart .legend i{width:10px;height:10px;border-radius:2px;display:inline-block;margin-inline-end:5px;vertical-align:-1px}
+.chart svg{display:block;width:100%;overflow:visible}
+.chart svg text{fill:var(--muted);font-family:var(--font);font-size:11.5px}
+.chart .empty{color:var(--muted);font-size:14px;padding:30px 0;text-align:center}
+.tip{position:fixed;z-index:30;pointer-events:none;background:var(--fg);color:var(--bg);border-radius:10px;padding:8px 10px;font-size:13px;box-shadow:var(--shadow-md);max-width:260px}
+.tip b{display:block;margin-bottom:2px}
+.tip .r{display:flex;justify-content:space-between;gap:14px}
+.tip i{width:8px;height:8px;border-radius:2px;display:inline-block;margin-inline-end:6px}
+/* table */
+.tablecard{margin-top:12px}
+.tbar{display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tbar h3{margin:0;font-size:15px;flex:1}
+.tbar .muted{color:var(--muted);font-size:13px}
+.tscroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{position:sticky;top:0;background:var(--surface-2);text-align:right;font-size:12.5px;color:var(--muted);font-weight:700;padding:9px 12px;white-space:nowrap;cursor:pointer;user-select:none;border-bottom:1px solid var(--line)}
+th[aria-sort="ascending"]::after{content:" ▲";font-size:10px}
+th[aria-sort="descending"]::after{content:" ▼";font-size:10px}
+th.noclick{cursor:default}
+td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+tbody tr.rec{cursor:pointer}
+tbody tr.rec:hover{background:var(--surface-2)}
+tr.grp td{background:var(--accent-soft);font-weight:800;cursor:pointer}
+tr.grp td .gs{font-weight:700;font-size:13px;color:var(--muted);margin-inline-start:14px}
+tr.grp td .chev{display:inline-block;width:14px;transition:transform .15s}
+tr.grp.closed td .chev{transform:rotate(90deg)}
+.amt{font-weight:800;white-space:nowrap;direction:ltr;text-align:right;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;font-size:11.5px;font-weight:800;border-radius:999px;padding:1px 9px;white-space:nowrap}
+.pill.in{background:color-mix(in srgb,var(--c-in) 16%,transparent);color:var(--accent)}
+.pill.out{background:color-mix(in srgb,var(--c-out) 18%,transparent);color:var(--neg)}
+.pill.transfer{background:color-mix(in srgb,var(--c-tr) 18%,transparent);color:var(--c-tr)}
+.cc{font-size:12.5px;color:var(--muted)}
+.desc{color:var(--muted);max-width:42ch;font-size:13.5px}
+.ref{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--muted);direction:ltr;text-align:right}
+td.files{white-space:nowrap;color:var(--muted)}
+.more{padding:12px;text-align:center}
+.ghost{min-height:38px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-weight:700}
+.primary{min-height:44px;padding:0 18px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-fg);font-weight:800;cursor:pointer}
+/* drawer */
+.drawer-bg{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:20}
+.drawer{position:fixed;top:0;bottom:0;inset-inline-start:0;width:min(460px,100vw);background:var(--surface);z-index:21;overflow:auto;box-shadow:var(--shadow-md);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+.drawer h2{margin:0;font-size:18px;flex:1}
+.dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:14px}
+.dl dt{color:var(--muted);font-weight:700}
+.dl dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.box{background:var(--surface-2);border-radius:12px;padding:10px 12px;white-space:pre-wrap;font-size:14px}
+.files-list{display:flex;flex-direction:column;gap:8px}
+.files-list a{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:var(--accent);font-weight:700}
+.files-list img{width:100%;border-radius:10px;border:1px solid var(--line);background:#fff}
+.sec{font-size:12.5px;color:var(--muted);font-weight:700;margin-top:4px}
+/* setup */
+.setup{max-width:760px;margin:30px auto;padding:24px 28px}
+.setup h2{margin:0 0 6px;font-size:22px}
+.setup ol{padding-inline-start:22px;line-height:2}
+.setup ol li{margin-bottom:6px}
+.setup code{background:var(--surface-2);border-radius:6px;padding:1px 6px;font-size:13px}
+.setup a{color:var(--accent);font-weight:700}
+.setup textarea{width:100%;min-height:80px;direction:ltr;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);padding:10px;font-size:13px}
+.setup .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.status{font-size:14px;color:var(--muted)}
+.status.err{color:var(--neg)}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:700;z-index:40}
+.loading{padding:60px 0;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <svg class="logo" role="img" aria-label="قمم تك" xmlns="http://www.w3.org/2000/svg" viewBox="172.3 48.7 815.7 339.2"><g transform="translate(184.857 61.287) scale(0.57143)"><path d="M252.63 372.13A180.0 180.0 0 1 1 372.13 252.63L331.97 240.35A138.0 138.0 0 1 0 240.35 331.97Z" fill="currentColor"></path><rect x="274.43" y="274.43" width="76.0" height="76.0" rx="16.0" fill="#F2A31C"></rect></g><path d="M448.0 262.42997820866105V192.42997820866105A34.0 34.0 0 0 1 516.0 192.42997820866105V262.42997820866105M516.0 192.42997820866105A34.0 34.0 0 0 1 584.0 192.42997820866105V262.42997820866105 M648.0 210.42997820866105a52.0 52.0 0 1 0 104.0 0a52.0 52.0 0 1 0 -104.0 0ZM752.0 158.42997820866105V262.42997820866105 M816.0 262.42997820866105V192.42997820866105A34.0 34.0 0 0 1 884.0 192.42997820866105V262.42997820866105M884.0 192.42997820866105A34.0 34.0 0 0 1 952.0 192.42997820866105V262.42997820866105" fill="none" stroke="currentColor" stroke-width="24.0" stroke-linecap="round" stroke-linejoin="round"></path><path d="M711.8914728682171 336.9261022396688H717.4728682170543V344.42997820866105H711.1472868217054Q706.5581395348837 344.42997820866105 703.6434108527131 342.01137355749825Q700.6666666666666 344.42997820866105 696.077519379845 344.42997820866105H673.937984496124Q668.6666666666666 344.42997820866105 665.6899224806202 340.89509448773083Q663.0232558139535 337.79431929393235 663.0232558139535 332.89509448773083V326.569513092382L670.7751937984497 322.476489836568V332.3989704567231Q670.7751937984497 334.87959061176184 671.7984496124031 335.9028464257153Q672.8217054263566 336.9261022396688 675.1782945736434 336.9261022396688H695.3953488372093Q697.7519379844962 336.9261022396688 698.7441860465117 335.87183867377735Q699.7364341085272 334.8175751078859 699.7364341085272 332.3989704567231V308.523001464475L707.4883720930233 304.42997820866105V332.46098596059903Q707.4883720930233 334.87959061176184 708.5116279069767 335.9028464257153Q709.5348837209302 336.9261022396688 711.8914728682171 336.9261022396688ZM686.8992248062016 313.42222627067656Q691.3643410852713 314.1664123171882 691.3643410852713 318.6935441001339Q691.3643410852713 323.77881541796336 686.4651162790698 323.77881541796336H677.2868217054264L679.2093023255815 320.1819161931572H686.0930232558139Q687.7674418604652 320.1819161931572 687.7674418604652 318.507497588506Q687.7674418604652 316.3989704567231 684.9767441860465 316.3989704567231Q683.1162790697674 316.3989704567231 681.5038759689922 317.3912185187386V314.2904433249401L686.8372093023256 308.3989704567231H691.3643410852713ZM710.957230686982 344.42997820866105V336.9261022396688H738.2675755145683V344.42997820866105ZM736.2170542635658 310.63152859625797Q734.3565891472867 310.63152859625797 733.2403100775193 309.5152495264905Q732.1240310077519 308.3989704567231 732.1240310077519 306.476489836568Q732.1240310077519 302.44548208463004 736.2170542635658 302.44548208463004Q738.077519379845 302.44548208463004 739.1627906976744 303.5307534024595Q740.2480620155038 304.616024720289 740.2480620155038 306.476489836568Q740.2480620155038 310.63152859625797 736.2170542635658 310.63152859625797ZM745.767441860465 310.63152859625797Q743.9069767441861 310.63152859625797 742.7906976744187 309.5152495264905Q741.6744186046511 308.3989704567231 741.6744186046511 306.476489836568Q741.6744186046511 302.44548208463004 745.767441860465 302.44548208463004Q747.6279069767442 302.44548208463004 748.7131782945736 303.5307534024595Q749.798449612403 304.616024720289 749.798449612403 306.476489836568Q749.798449612403 310.63152859625797 745.767441860465 310.63152859625797ZM731.7519379844961 344.42997820866105V336.9261022396688H737.3333333333333Q739.6899224806201 336.9261022396688 740.6821705426356 335.9028464257153Q741.6744186046511 334.87959061176184 741.6744186046511 332.46098596059903V320.98811774354476L749.4883720930233 316.89509448773083V332.8330789838549Q749.4883720930233 338.476489836568 746.015503875969 341.63928053424246Q742.9767441860465 344.42997820866105 738.077519379845 344.42997820866105ZM809.1472868217054 336.9261022396688H814.6666666666666V344.42997820866105H808.3410852713179Q804.1240310077519 344.42997820866105 801.1472868217054 342.2594355730021Q797.984496124031 344.42997820866105 793.0852713178294 344.42997820866105H784.4651162790698Q782.1085271317829 344.42997820866105 781.1162790697674 345.45323402261454Q780.1240310077519 346.476489836568 780.1240310077519 348.89509448773083V359.87183867377735L772.3100775193798 363.9648619295913V348.523001464475Q772.3100775193798 343.62377665827347 775.0077519379845 340.523001464475Q777.7054263565891 337.42222627067656 782.2945736434108 336.98811774354476Q781.0542635658915 333.9493580536223 781.0542635658915 330.10439681331223Q781.0542635658915 323.2826913869556 784.7751937984495 319.31369913889364Q788.062015503876 315.84083092183937 793.4573643410853 315.84083092183937Q798.9767441860465 315.84083092183937 802.077519379845 319.3757146427696Q804.7441860465116 322.41447433269207 804.7441860465116 327.31369913889364V332.46098596059903Q804.7441860465116 334.87959061176184 805.767441860465 335.9028464257153Q806.7906976744185 336.9261022396688 809.1472868217054 336.9261022396688ZM796.9302325581396 333.45323402261454V327.1896681311417Q796.9302325581396 323.09664487532774 793.4573643410853 323.09664487532774Q791.2248062015503 323.09664487532774 789.953488372093 324.89509448773083Q788.6821705426356 326.6935441001339 788.6821705426356 329.85633479780836Q788.6821705426356 336.9261022396688 793.3333333333334 336.9261022396688Q796.9302325581396 336.9261022396688 796.9302325581396 333.45323402261454ZM802.4613739641807 344.42997820866105V336.9261022396688H863.1510291365944V344.42997820866105ZM890.3875968992247 336.9261022396688H895.906976744186V344.42997820866105H889.5813953488372Q885.1162790697674 344.42997820866105 882.2635658914728 342.1354045652502Q878.9147286821704 345.67028828618044 873.4573643410852 345.67028828618044Q867.875968992248 345.67028828618044 864.6511627906976 342.1354045652502Q861.6744186046511 344.42997820866105 857.2713178294573 344.42997820866105H850.9457364341084V336.9261022396688H856.5271317829456Q858.8837209302325 336.9261022396688 859.875968992248 335.9028464257153Q860.8682170542635 334.87959061176184 860.8682170542635 332.46098596059903V330.66253634819594Q860.8682170542635 323.4067223947076 864.6511627906976 319.3757146427696Q867.9379844961239 315.84083092183937 873.4573643410852 315.84083092183937Q879.7209302325581 315.84083092183937 883.1317829457364 320.42997820866105Q885.9844961240309 324.3369549528471 885.9844961240309 330.66253634819594V332.46098596059903Q885.9844961240309 334.87959061176184 887.0077519379844 335.9028464257153Q888.0310077519379 336.9261022396688 890.3875968992247 336.9261022396688ZM873.4573643410852 338.1664123171882Q878.1705426356589 338.1664123171882 878.1705426356589 330.476489836568Q878.1705426356589 323.09664487532774 873.4573643410852 323.09664487532774Q868.6821705426356 323.09664487532774 868.6821705426356 330.476489836568Q868.6821705426356 338.1664123171882 873.4573643410852 338.1664123171882ZM883.7016840417001 344.42997820866105V336.9261022396688H944.3913392141138V344.42997820866105ZM948.0 311.43773014664555Q946.1395348837209 311.43773014664555 945.0232558139535 310.32145107687813Q943.9069767441861 309.20517200711066 943.9069767441861 307.2826913869556Q943.9069767441861 303.2516836350176 948.0 303.2516836350176Q949.8604651162791 303.2516836350176 950.9457364341085 304.3369549528471Q952.031007751938 305.42222627067656 952.031007751938 307.2826913869556Q952.031007751938 311.43773014664555 948.0 311.43773014664555ZM957.5503875968992 311.43773014664555Q955.6899224806201 311.43773014664555 954.5736434108527 310.32145107687813Q953.4573643410853 309.20517200711066 953.4573643410853 307.2826913869556Q953.4573643410853 303.2516836350176 957.5503875968992 303.2516836350176Q959.4108527131783 303.2516836350176 960.4961240310078 304.3369549528471Q961.5813953488372 305.42222627067656 961.5813953488372 307.2826913869556Q961.5813953488372 311.43773014664555 957.5503875968992 311.43773014664555ZM932.1860465116279 344.42997820866105V336.9261022396688H942.1085271317829Q940.2480620155038 334.19742006912617 940.2480620155038 330.10439681331223Q940.2480620155038 323.2826913869556 943.968992248062 319.31369913889364Q947.3178294573644 315.84083092183937 952.7131782945736 315.84083092183937Q958.2325581395348 315.84083092183937 961.2713178294573 319.3757146427696Q964.0 322.41447433269207 964.0 327.31369913889364V332.89509448773083Q963.937984496124 338.22842782106414 960.8372093023256 341.3292030148626Q957.7984496124031 344.42997820866105 952.5891472868217 344.42997820866105ZM956.1860465116279 327.1896681311417Q956.1860465116279 323.09664487532774 952.7131782945736 323.09664487532774Q947.937984496124 323.09664487532774 947.937984496124 329.85633479780836Q947.937984496124 336.9261022396688 952.5271317829457 336.9261022396688Q956.1860465116279 336.9261022396688 956.1860465116279 332.9571099916068Z" fill="currentColor"></path></svg>
+    <h1>لوحة التحويلات<small id="updated">—</small></h1>
+    <button class="icon-btn" id="refreshBtn" title="تحديث البيانات" aria-label="تحديث البيانات"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+    <button class="icon-btn" id="xlsBtn" title="تصدير النتائج الحالية إلى Excel" aria-label="تصدير Excel"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13l4 5M13 13l-4 5"/></svg></button>
+    <button class="icon-btn" id="sheetBtn" title="فتح Google Sheet" aria-label="فتح Google Sheet" hidden><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 9v12"/></svg></button>
+    <button class="icon-btn" id="linkBtn" title="إعدادات الربط" aria-label="إعدادات الربط"><svg viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg></button>
+    <button class="icon-btn" id="themeBtn" title="الوضع الفاتح / الداكن" aria-label="الوضع الفاتح / الداكن"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+  </header>
+</div>
+
+<section id="setup" class="wrap" hidden>
+  <div class="card setup">
+    <h2>ربط لوحة البيانات بـ Google Sheets</h2>
+    <p class="status">إعداد لمرة واحدة على الكمبيوتر (حوالي 5 دقائق). بعدها كل عملية تسجلها في الجوال تظهر هنا وفي Google Sheet، والمرفقات والتسجيلات تنحفظ في Google Drive.</p>
+    <ol>
+      <li>افتح <a href="https://sheets.new" target="_blank" rel="noopener">sheets.new</a> بحساب Google حقك، وسمِّ الملف <b>سجل التحويلات</b>.</li>
+      <li>من القائمة: <b>الإضافات ← Apps Script</b> (Extensions ← Apps Script).</li>
+      <li>امسح الكود الموجود، والصق كود المزامنة: <button class="ghost" id="copyCode" type="button">نسخ الكود</button></li>
+      <li>اضغط <b>حفظ</b> 💾، ثم <b>نشر ← عملية نشر جديدة</b> (Deploy ← New deployment)، واختر النوع <b>تطبيق ويب</b> (Web app).</li>
+      <li>اجعل: <b>التنفيذ باسم: أنا</b> (Execute as: Me)، و<b>من لديه حق الوصول: أي شخص</b> (Anyone)، ثم <b>نشر</b>. وافق على الأذونات (إذا ظهر تحذير: Advanced ← Go to … ).</li>
+      <li>افتح <b>رابط تطبيق الويب</b> اللي طلع لك، وانسخ <b>رابط المزامنة</b> الظاهر، والصقه هنا:</li>
+    </ol>
+    <label for="linkIn" class="status">رابط المزامنة</label>
+    <textarea id="linkIn" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec?key=…"></textarea>
+    <div class="row"><button class="primary" id="connectBtn" type="button">ربط وعرض البيانات</button><span class="status" id="setupMsg"></span></div>
+    <p class="status">بعدها أرسل نفس الرابط لنفسك على الواتساب، وفي تطبيق الجوال: ⋮ ← المزامنة مع Google Sheets ← الصقه.</p>
+  </div>
+</section>
+
+<main id="app" hidden>
+  <div class="filters"><div class="wrap">
+    <div class="frow">
+      <div class="seg" id="periodSeg" role="group" aria-label="الفترة">
+        <button data-p="month">هذا الشهر</button><button data-p="prev">الشهر الماضي</button><button data-p="q">آخر 3 أشهر</button><button data-p="year">هذه السنة</button><button data-p="all">الكل</button>
+      </div>
+      <span class="dates"><input type="date" class="ctl num" id="dFrom" title="من تاريخ" aria-label="من تاريخ"><span class="status">إلى</span><input type="date" class="ctl num" id="dTo" title="إلى تاريخ" aria-label="إلى تاريخ"></span>
+      <div class="seg" id="typeSeg" role="group" aria-label="النوع">
+        <button data-t="">الكل</button><button data-t="in"><span class="dot" style="background:var(--c-in)"></span>وارد</button><button data-t="out"><span class="dot" style="background:var(--c-out)"></span>صادر</button><button data-t="transfer"><span class="dot" style="background:var(--c-tr)"></span>تحويل</button>
+      </div>
+      <select class="ctl" id="accSel" title="الحساب" aria-label="الحساب"></select>
+      <select class="ctl" id="ccSel" title="مركز التكلفة" aria-label="مركز التكلفة"></select>
+      <input class="ctl search" id="q" type="search" placeholder="بحث: اسم، مرجع، وصف، بيان…" aria-label="بحث">
+      <button class="link-btn" id="resetBtn" type="button">مسح الفلاتر</button>
+    </div>
+  </div></div>
+
+  <div class="wrap">
+    <section class="kpis" id="kpis" aria-label="المؤشرات"></section>
+    <section class="charts">
+      <div class="card chart" id="chMonthly"><h3>الوارد والصادر شهريًا</h3><div class="legend"><span><i style="background:var(--c-in)"></i>وارد</span><span><i style="background:var(--c-out)"></i>صادر</span></div><div class="plot"></div></div>
+      <div class="card chart" id="chAccounts"><h3>صافي الحركة لكل حساب</h3><div class="legend"><span><i style="background:var(--pos)"></i>دخل للحساب أكثر</span><span><i style="background:var(--neg)"></i>خرج من الحساب أكثر</span></div><div class="plot"></div></div>
+      <div class="card chart" id="chCustomers"><h3>أعلى العملاء (الوارد)</h3><div class="plot"></div></div>
+      <div class="card chart" id="chExpenses"><h3>أعلى المصروفات (الصادر)</h3><div class="plot"></div></div>
+    </section>
+    <section class="card tablecard">
+      <div class="tbar">
+        <h3>العمليات <span class="muted" id="countLbl"></span></h3>
+        <label class="muted" for="groupSel">تجميع حسب</label>
+        <select class="ctl" id="groupSel">
+          <option value="">بدون تجميع</option><option value="month">الشهر</option><option value="type">النوع</option><option value="account">الحساب</option><option value="cc">مركز التكلفة</option><option value="party">الطرف</option>
+        </select>
+      </div>
+      <div class="tscroll"><table>
+        <thead><tr>
+          <th data-k="date">التاريخ</th><th data-k="type">النوع</th><th data-k="amount">المبلغ</th><th data-k="from">من</th><th data-k="to">إلى</th><th data-k="cc">مركز التكلفة</th><th data-k="reference">المرجع</th><th data-k="note">الوصف</th><th class="noclick" title="مرفقات وتسجيلات">📎</th>
+        </tr></thead>
+        <tbody id="tbody"></tbody>
+      </table></div>
+      <div class="more" id="moreBox" hidden><button class="ghost" id="moreBtn">عرض المزيد</button></div>
+    </section>
+  </div>
+</main>
+<div class="loading" id="loading" hidden>جارٍ تحميل البيانات…</div>
+<div class="tip" id="tip" hidden></div>
+<script src="vendor/xlsx/xlsx.full.min.js" defer></script>
+<script src="dashboard.js" defer></script>
+</body>
+</html>
