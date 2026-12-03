@@ -1024,12 +1024,16 @@ function checkBackup() {
   if (due && ls.get("backupNag", "") !== todayISO()) { ls.set("backupNag", todayISO()); setTimeout(() => toast("مر أسبوع بدون نسخة احتياطية — من ⋮ ← حفظ نسخة احتياطية", 4500), 1200); }
 }
 
-/* ---------------- Google Sheets sync ----------------
-   Each saved / edited / deleted operation is queued, then pushed to the user's own
-   Google Apps Script (Sheet + Drive). Files are uploaded once; later edits send only new files. */
+/* ---------------- sync with Khaled's own server ----------------
+   Each saved / edited / deleted operation is queued and pushed to the server API.
+   The server answers which files it already has, so only missing files are uploaded. */
 const syncLink = () => ls.get("syncLink", "").trim();
 function syncParts() {
-  try { const u = new URL(syncLink()); const key = u.searchParams.get("key"); u.search = ""; return key ? { url: u.toString(), key } : null; } catch { return null; }
+  try {
+    const u = new URL(syncLink()); const key = u.searchParams.get("key"); if (!key) return null;
+    const base = (u.origin + u.pathname).replace(/\/api\/?$/, "").replace(/\/$/, "");
+    return { base, key };
+  } catch { return null; }
 }
 const syncQ = () => { try { return JSON.parse(ls.get("syncQueue", "[]")) || []; } catch { return []; } };
 const syncQSet = q => ls.set("syncQueue", JSON.stringify(q));
@@ -1045,15 +1049,17 @@ function syncShow() {
   const n = syncQ().length; elx.hidden = false;
   elx.className = "sync " + (syncErr ? "err" : n ? "wait" : "ok");
   elx.textContent = syncErr ? "☁︎ تعذّرت المزامنة" : n ? `☁︎ ${syncBusy ? "جارٍ المزامنة" : "بانتظار المزامنة"} (${n})` : "☁︎ متزامن";
-  elx.title = syncErr || (n ? "سيتم الرفع عند توفر الإنترنت" : "كل العمليات محفوظة في Google Sheets");
+  elx.title = syncErr || (n ? "سيتم الرفع عند توفر الإنترنت" : "كل العمليات محفوظة على السيرفر");
 }
-async function syncPost(body) {
+async function api(method, path, body, headers) {
   const p = syncParts(); if (!p) throw new Error("no_link");
-  const res = await fetch(p.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ ...body, key: p.key }) });
-  const j = await res.json().catch(() => ({ ok: false, error: "bad_response" }));
-  if (!j.ok) throw new Error(j.error || "failed");
+  const res = await fetch(p.base + path, { method, headers: { Authorization: "Bearer " + p.key, ...(headers || {}) }, body });
+  let j = {}; try { j = await res.json(); } catch {}
+  if (res.status === 401) throw new Error("auth");
+  if (!res.ok || j.ok === false) throw new Error(j.error || ("HTTP " + res.status));
   return j;
 }
+const syncPost = body => body.action === "ping" ? api("GET", "/api/ping") : Promise.reject(new Error("bad"));
 async function syncRun() {
   if (syncBusy || !syncLink() || !navigator.onLine) { syncShow(); return; }
   syncBusy = true; syncErr = ""; syncShow();
@@ -1061,41 +1067,40 @@ async function syncRun() {
     let q = syncQ();
     while (q.length) {
       const job = q[0];
-      if (job.op === "delete") await syncPost({ action: "delete", id: job.id });
+      if (job.op === "delete") await api("DELETE", "/api/records/" + encodeURIComponent(job.id));
       else {
         const r = records.find(x => x.id === job.id);
         if (r) {
-          const known = r.sync?.files || {}, keep = fileKeys(r), files = [];
-          const meta = {};
+          const keep = fileKeys(r), meta = {};
           for (const at of attList(r)) meta[at.key] = { name: at.name, kind: at.kind };
           (r.voices || []).forEach((v, i) => meta[v.key] = { name: `ملاحظة-صوتية-${i + 1}`, kind: "voice" });
           if (r.audio?.key) meta[r.audio.key] = { name: "البيان-صوت", kind: "audio" };
-          for (const k of keep) {
-            if (known[k]) continue;
-            const b = await DB.getFile(k).catch(() => null); if (!b) continue;
-            const m = meta[k] || {}, ext = extOf(b.type, m.kind);
-            files.push({ key: k, name: (safeName(m.name) || "file").replace(/\.[a-z0-9]{2,4}$/i, "") + ext, type: b.type, kind: m.kind || "", data: await blobToB64(b) });
-          }
           const { sync, ...plain } = r;
-          const res = await syncPost({ action: "upsert", record: plain, files, keep });
-          r.sync = { at: Date.now(), files: res.files || {} };
-          await DB.put(r);
+          const res = await api("PUT", "/api/records/" + encodeURIComponent(r.id), JSON.stringify({ record: plain, keep }), { "Content-Type": "application/json" });
+          const have = new Set(res.have || []);
+          for (const k of keep) {
+            if (have.has(k)) continue;
+            const b = await DB.getFile(k).catch(() => null); if (!b) continue;
+            const m = meta[k] || {}, name = (safeName(m.name) || "file").replace(/\.[a-z0-9]{2,4}$/i, "") + extOf(b.type, m.kind);
+            await api("PUT", `/api/files/${encodeURIComponent(k)}?record=${encodeURIComponent(r.id)}&name=${encodeURIComponent(name)}&kind=${encodeURIComponent(m.kind || "")}`, b, { "Content-Type": b.type || "application/octet-stream" });
+          }
+          r.sync = { at: Date.now() }; await DB.put(r);
         }
       }
       q = syncQ().filter(x => !(x.id === job.id && x.op === job.op)); syncQSet(q); syncShow();
     }
   } catch (e) {
     console.warn("sync", e);
-    syncErr = e.message === "auth" ? "رابط المزامنة غير صحيح" : navigator.onLine ? "تعذّر الاتصال بـ Google، سنعيد المحاولة" : "";
+    syncErr = e.message === "auth" ? "رابط الربط غير صحيح أو تم تغييره" : navigator.onLine ? "تعذّر الاتصال بالسيرفر، سنعيد المحاولة" : "";
   } finally { syncBusy = false; syncShow(); }
 }
 function openSyncSettings() {
-  const s = openSheet("المزامنة مع Google Sheets");
+  const s = openSheet("ربط السيرفر");
   const f = el("div", "fields");
-  f.innerHTML = `<div class="f wide"><label for="s_link">رابط المزامنة</label><textarea id="s_link" class="num" rows="3" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec?key=…"></textarea></div>`;
+  f.innerHTML = `<div class="f wide"><label for="s_link">رابط الربط</label><textarea id="s_link" class="num" rows="3" autocomplete="off" spellcheck="false" placeholder="https://…/api?key=…"></textarea></div>`;
   s.body.append(f); $("s_link").value = syncLink();
   const steps = el("ol", "status"); steps.style.paddingInlineStart = "20px"; steps.style.margin = "0";
-  for (const t of ["الرابط يطلع لك مرة واحدة بعد إعداد لوحة البيانات على الكمبيوتر.", "أرسله لنفسك على الواتساب، وانسخه والصقه هنا.", "بعد الحفظ تنرفع كل العمليات والمرفقات تلقائيًا."]) steps.append(el("li", null, t));
+  for (const t of ["افتح لوحة المتابعة على سيرفرك وسجّل دخول.", "اضغط زر 🔗 وانسخ رابط الربط، والصقه هنا.", "بعد الحفظ تنرفع كل العمليات والمرفقات تلقائيًا."]) steps.append(el("li", null, t));
   s.body.append(steps);
   const out = el("div", "status"); out.hidden = true; s.body.append(out);
   const row = el("div", "row"); const save = el("button", "primary"); save.append(el("span", null, "حفظ ومزامنة الكل"));
@@ -1103,7 +1108,7 @@ function openSyncSettings() {
   save.onclick = async () => {
     const v = $("s_link").value.trim().replace(/\s+/g, "");
     out.hidden = false; out.classList.remove("err");
-    if (!/^https:\/\/script\.google(usercontent)?\.com\/.+key=/.test(v)) { out.classList.add("err"); out.textContent = "الرابط غير صحيح. لازم يبدأ بـ https://script.google.com وفيه key="; return; }
+    if (!/^https?:\/\/[^/]+.*\/api\?key=.+/.test(v)) { out.classList.add("err"); out.textContent = "الرابط غير صحيح. انسخه كاملًا من زر 🔗 في لوحة المتابعة."; return; }
     ls.set("syncLink", v); save.disabled = true; out.textContent = "اختبار الاتصال…";
     try {
       await syncPost({ action: "ping" });
